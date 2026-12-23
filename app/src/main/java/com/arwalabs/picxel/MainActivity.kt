@@ -52,6 +52,14 @@ class PicxelApp : Application() {
     override fun onCreate() {
         super.onCreate()
         AppContext.init(this)
+        // Unpack bundled offline ONNX models on a background thread so
+        // Remove BG, AI Enhance and Object Remove work immediately offline.
+        Thread({
+            runCatching { AiModelManager(applicationContext).extractAllBundled() }
+        }, "picxel-model-unpack").apply {
+            isDaemon = true
+            start()
+        }
     }
 }
 

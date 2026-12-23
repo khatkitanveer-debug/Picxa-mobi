@@ -37,6 +37,7 @@ data class AiModel(
     val normalizeStd: FloatArray,
     val applySigmoid: Boolean,
     val description: String,
+    val fallbackUrls: List<String> = emptyList(),
 )
 
 object AiModels {
@@ -52,7 +53,11 @@ object AiModels {
         normalizeMean = floatArrayOf(0.485f, 0.456f, 0.406f),
         normalizeStd = floatArrayOf(0.229f, 0.224f, 0.225f),
         applySigmoid = false,
-        description = "4.7 MB - quick subject cutout for composites and sharing",
+        description = "4.7 MB · Instant offline subject cutout",
+        fallbackUrls = listOf(
+            "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
+            "https://github.com/onnx/models/raw/main/validated/vision/body_analysis/u2net/u2netp.onnx",
+        ),
     )
 
     /** BiRefNet-class high-resolution matting — hair/fur/glass-accurate, input 1024x1024. */
@@ -67,7 +72,10 @@ object AiModels {
         normalizeMean = floatArrayOf(0.5f, 0.5f, 0.5f),
         normalizeStd = floatArrayOf(1.0f, 1.0f, 1.0f),
         applySigmoid = false,
-        description = "Up to 900 MB - studio edges: hair strands, fur, glass gaps, jewellery",
+        description = "Studio edges: hair strands, fur, glass gaps, jewellery",
+        fallbackUrls = listOf(
+            "https://huggingface.co/ZhengPeng7/BiRefNet/resolve/main/model.onnx",
+        ),
     )
 
     /** LaMa large-mask inpainting — heavy object removal, 512x512 tiles. */
@@ -82,7 +90,10 @@ object AiModels {
         normalizeMean = floatArrayOf(0.0f, 0.0f, 0.0f),
         normalizeStd = floatArrayOf(1.0f, 1.0f, 1.0f),
         applySigmoid = false,
-        description = "205 MB - seamless removal of people, text and large objects",
+        description = "Seamless offline removal of people, text and large objects",
+        fallbackUrls = listOf(
+            "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+        ),
     )
 
     /** Real-ESRGAN compact upscaler x2, 256x256 tiles. */
@@ -97,7 +108,11 @@ object AiModels {
         normalizeMean = floatArrayOf(0.0f, 0.0f, 0.0f),
         normalizeStd = floatArrayOf(1.0f, 1.0f, 1.0f),
         applySigmoid = false,
-        description = "65 MB - AI enhance: denoise + upscale x2 on tiles",
+        description = "AI Enhance · Offline denoise + crisp x2 upscale",
+        fallbackUrls = listOf(
+            "https://huggingface.co/notaneimu/onnx-image-models/resolve/main/2x-realesrgan-x2plus.onnx",
+            "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/main/real_esrgan_x2.onnx",
+        ),
     )
 
     val ALL = listOf(BG_FAST, BG_ULTRA, OBJ_LAMA, UPSCALE)
@@ -209,8 +224,13 @@ object OrtRuntime {
     }
 
     private fun modelFile(model: AiModel): File {
-        val f = File(File(AppContext.get().filesDir, "models").apply { mkdirs() }, model.fileName)
-        require(f.exists()) { "model ${model.fileName} not downloaded yet" }
+        val ctx = AppContext.get()
+        val mgr = AiModelManager(ctx)
+        val f = mgr.file(model)
+        if (!f.exists() || f.length() <= 1024L) {
+            mgr.extractBundledIfPresent(model)
+        }
+        require(f.exists() && f.length() > 1024L) { "model ${model.fileName} not available yet" }
         return f
     }
 
@@ -263,10 +283,70 @@ class AiModelManager(private val context: Context) {
 
     fun file(model: AiModel): File = File(dir, model.fileName)
 
-    fun isDownloaded(model: AiModel): Boolean = file(model).let { it.exists() && it.length() > 1024 }
+    /** Returns true if the APK bundles this model inside assets/models/. */
+    fun hasBundledAsset(model: AiModel): Boolean = try {
+        val list = context.assets.list("models") ?: emptyArray()
+        list.contains(model.fileName)
+    } catch (_: IOException) {
+        false
+    }
+
+    /** Copy a bundled assets/models/<file> into filesDir/models/ atomically. */
+    fun extractBundledIfPresent(model: AiModel): Boolean {
+        val dest = file(model)
+        if (dest.exists() && dest.length() > 1024L) return true
+        if (!hasBundledAsset(model)) return false
+        dir.mkdirs()
+        val tmp = File(dir, model.fileName + ".asset.part")
+        return try {
+            context.assets.open("models/${model.fileName}").use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            if (tmp.length() <= 1024L) {
+                tmp.delete()
+                false
+            } else if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+                dest.exists() && dest.length() > 1024L
+            } else {
+                true
+            }
+        } catch (_: Throwable) {
+            tmp.delete()
+            false
+        }
+    }
+
+    /** Extract all bundled offline models on first launch (safe to call on IO). */
+    fun extractAllBundled() {
+        for (model in AiModels.ALL) {
+            runCatching { extractBundledIfPresent(model) }
+        }
+    }
+
+    fun isDownloaded(model: AiModel): Boolean =
+        file(model).let { it.exists() && it.length() > 1024L } || hasBundledAsset(model)
 
     fun deleteModel(model: AiModel) {
         file(model).delete()
+    }
+
+    private fun candidateUrls(model: AiModel): List<String> = buildList {
+        val primary = resolvedUrl(model).trim()
+        if (primary.isNotEmpty() && !primary.contains("/releases/download/models-v1/")) {
+            add(primary)
+        }
+        for (u in model.fallbackUrls) {
+            if (u.isNotBlank() && !contains(u)) add(u)
+        }
     }
 
     suspend fun ensureDownloaded(
@@ -275,63 +355,77 @@ class AiModelManager(private val context: Context) {
         isActive: () -> Boolean = { true },
     ): File = withContext(Dispatchers.IO) {
         val dest = file(model)
-        if (isDownloaded(model)) return@withContext dest
-        dir.mkdirs()
-        val tmp = File(dir, model.fileName + ".part")
-        try {
-            val conn = (URL(resolvedUrl(model)).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 120_000
-                instanceFollowRedirects = true
-            }
-            conn.connect()
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IOException(
-                    "HTTP $code ${conn.responseMessage.orEmpty().trim()} while downloading " +
-                        "${model.fileName} (source: ${resolvedUrl(model)})",
-                )
-            }
-            val total = conn.contentLengthLong.takeIf { it > 0 } ?: model.sizeBytes
-            conn.inputStream.use { input ->
-                tmp.outputStream().use { out ->
-                    val buf = ByteArray(256 * 1024)
-                    var read = 0L
-                    var lastReport = 0L
-                    while (true) {
-                        // cooperative cancellation: sheet Cancel button or a
-                        // disposed caller stops the transfer immediately
-                        if (!isActive()) throw CancellationException("Download cancelled")
-                        ensureActive()
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        read += n
-                        if (read - lastReport > 256 * 1024) {
-                            lastReport = read
-                            onProgress(read, total)
-                        }
-                    }
-                    onProgress(read, total)
-                }
-            }
-            if (tmp.length() < 1024) throw IOException("downloaded file too small: ${tmp.length()} bytes")
-            val expected = expectedSha(model)
-            if (expected.isNotBlank()) {
-                val actual = sha256(tmp)
-                if (!actual.equals(expected, ignoreCase = true)) {
-                    throw IOException("SHA-256 mismatch: expected $expected, got $actual")
-                }
-            }
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
-        } catch (e: Exception) {
-            tmp.delete()
-            throw e
+        if (dest.exists() && dest.length() > 1024L) return@withContext dest
+        if (extractBundledIfPresent(model)) {
+            val len = dest.length()
+            onProgress(len, len)
+            return@withContext dest
         }
-        dest
+        dir.mkdirs()
+        val urls = candidateUrls(model)
+        if (urls.isEmpty()) {
+            throw IOException("No valid download URL configured for ${model.fileName}")
+        }
+        var lastError: Exception? = null
+        for (urlStr in urls) {
+            val tmp = File(dir, model.fileName + ".part")
+            try {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20_000
+                    readTimeout = 120_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "Picxel-Android/1.0")
+                }
+                conn.connect()
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    throw IOException("HTTP $code ${conn.responseMessage.orEmpty().trim()} ($urlStr)")
+                }
+                val total = conn.contentLengthLong.takeIf { it > 0 } ?: model.sizeBytes
+                conn.inputStream.use { input ->
+                    tmp.outputStream().use { out ->
+                        val buf = ByteArray(256 * 1024)
+                        var read = 0L
+                        var lastReport = 0L
+                        while (true) {
+                            if (!isActive()) throw CancellationException("Download cancelled")
+                            ensureActive()
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            read += n
+                            if (read - lastReport > 256 * 1024) {
+                                lastReport = read
+                                onProgress(read, total)
+                            }
+                        }
+                        onProgress(read, total)
+                    }
+                }
+                conn.disconnect()
+                if (tmp.length() < 1024) throw IOException("downloaded file too small: ${tmp.length()} bytes")
+                val expected = expectedSha(model)
+                if (expected.isNotBlank()) {
+                    val actual = sha256(tmp)
+                    if (!actual.equals(expected, ignoreCase = true)) {
+                        throw IOException("SHA-256 mismatch: expected $expected, got $actual")
+                    }
+                }
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                return@withContext dest
+            } catch (ce: CancellationException) {
+                tmp.delete()
+                throw ce
+            } catch (e: Exception) {
+                tmp.delete()
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("Could not download ${model.fileName} from any mirror")
     }
 
     private fun sha256(f: File): String {
@@ -453,30 +547,31 @@ class UpscaleEngine(context: Context) {
                     inp[2 * S * S + i] = (p and 0xFF) / 255f
                 }
                 val map = OrtRuntime.runWithFallback(model, mapOf(inputName to inp), mapOf(inputName to inShape))
-                val plane = S * S
-                val plane2 = S * 2
-                for (i in 0 until plane2) {
+                val outSide = S * 2
+                val outPlane = outSide * outSide
+                if (map.size < outPlane * 3) {
+                    throw IllegalStateException("Unexpected upscaler output size: ${map.size} (expected >= ${outPlane * 3})")
+                }
+                for (i in 0 until outPlane) {
                     val r = (map[i] * 255f).coerceIn(0f, 255f).toInt()
-                    val g = (map[plane + i] * 255f).coerceIn(0f, 255f).toInt()
-                    val b = (map[2 * plane + i] * 255f).coerceIn(0f, 255f).toInt()
+                    val g = (map[outPlane + i] * 255f).coerceIn(0f, 255f).toInt()
+                    val b = (map[2 * outPlane + i] * 255f).coerceIn(0f, 255f).toInt()
                     outPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                 }
                 // feather the overlap bands: alpha ramps 0 -> 255 across the
                 // left and top 64 output px so neighbouring tiles blend smoothly
-                for (oy in 0 until plane2) {
-                    val ty = oy / plane2
-                    val tx = oy % plane2
-                    val p = outPx[oy]
+                for (i in 0 until outPlane) {
+                    val ty = i / outSide
+                    val tx = i % outSide
+                    val p = outPx[i]
                     var a = (p ushr 24 and 0xFF)
                     if (x > 0 && tx < ramp) a = (a * tx) / ramp
                     if (y > 0 && ty < ramp) a = (a * ty) / ramp
-                    outPx[oy] = (a shl 24) or (p and 0x00FFFFFF)
+                    outPx[i] = (a shl 24) or (p and 0x00FFFFFF)
                 }
-                outBmp.setPixels(outPx, 0, plane2, 0, 0, plane2, plane2)
-                // blit the real region (2*tw x 2*th from tile origin); the
-                // feathered alpha handles the seam, no hard trimming
-                val srcW = (tw * 2).coerceAtMost(plane2)
-                val srcH = (th * 2).coerceAtMost(plane2)
+                outBmp.setPixels(outPx, 0, outSide, 0, 0, outSide, outSide)
+                val srcW = (tw * 2).coerceAtMost(outSide)
+                val srcH = (th * 2).coerceAtMost(outSide)
                 if (srcW > 0 && srcH > 0) {
                     canvas.drawBitmap(
                         outBmp,
@@ -492,11 +587,18 @@ class UpscaleEngine(context: Context) {
         outBmp.recycle()
         if (bounded !== src) bounded.recycle()
         onProgress(96)
-        val sharpened = PicxelRustBridge.rgbaBytesToBitmap(
-            PicxelRustBridge.applyEffect(result.toRgbaBytes(), outW, outH, "sharpen", 18, 0, 0, 0f),
-            outW, outH,
-        )
-        result.recycle()
+        val sharpened = if (PicxelRustBridge.isNativeAvailable) {
+            runCatching {
+                val out = PicxelRustBridge.rgbaBytesToBitmap(
+                    PicxelRustBridge.applyEffect(result.toRgbaBytes(), outW, outH, "sharpen", 18, 0, 0, 0f),
+                    outW, outH,
+                )
+                result.recycle()
+                out
+            }.getOrElse { result }
+        } else {
+            result
+        }
         onProgress(100)
         return sharpened
     }
@@ -509,26 +611,61 @@ class UpscaleEngine(context: Context) {
         val bounded = bounded(src, 8_000_000L)
         val w = bounded.width
         val h = bounded.height
-        val enhanced = PicxelRustBridge.rgbaBytesToBitmap(
-            PicxelRustBridge.superEnhance(bounded.toRgbaBytes(), w, h, 65),
-            w, h,
-        )
-        if (bounded !== src) bounded.recycle()
-        onProgress(55)
         val outW = (w * 2).coerceAtMost(8192)
         val outH = (h * 2).coerceAtMost(8192)
-        val up = PicxelRustBridge.rgbaBytesToBitmap(
-            PicxelRustBridge.resizeImage(enhanced.toRgbaBytes(), w, h, outW, outH),
-            outW, outH,
+
+        if (PicxelRustBridge.isNativeAvailable) {
+            val rustResult = runCatching {
+                val enhanced = PicxelRustBridge.rgbaBytesToBitmap(
+                    PicxelRustBridge.superEnhance(bounded.toRgbaBytes(), w, h, 65),
+                    w, h,
+                )
+                if (bounded !== src) bounded.recycle()
+                onProgress(55)
+                val up = PicxelRustBridge.rgbaBytesToBitmap(
+                    PicxelRustBridge.resizeImage(enhanced.toRgbaBytes(), w, h, outW, outH),
+                    outW, outH,
+                )
+                enhanced.recycle()
+                onProgress(85)
+                val sharp = PicxelRustBridge.rgbaBytesToBitmap(
+                    PicxelRustBridge.applyEffect(up.toRgbaBytes(), outW, outH, "sharpen", 20, 0, 0, 0f),
+                    outW, outH,
+                )
+                up.recycle()
+                sharp
+            }
+            if (rustResult.isSuccess) {
+                onProgress(100)
+                return rustResult.getOrThrow()
+            }
+        }
+
+        // Pure-Kotlin fallback (when Rust library is absent or fails):
+        // smooth 2x upscale + subtle contrast/saturation clarity boost.
+        onProgress(50)
+        val scaled = Bitmap.createScaledBitmap(bounded, outW, outH, true)
+        if (bounded !== src) bounded.recycle()
+        val enhanced = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(enhanced)
+        val cm = android.graphics.ColorMatrix().apply { setSaturation(1.12f) }
+        val contrast = 1.08f
+        val translate = (-0.5f * contrast + 0.5f) * 255f + 4f
+        val tone = android.graphics.ColorMatrix(
+            floatArrayOf(
+                contrast, 0f, 0f, 0f, translate,
+                0f, contrast, 0f, 0f, translate,
+                0f, 0f, contrast, 0f, translate,
+                0f, 0f, 0f, 1f, 0f,
+            ),
         )
-        enhanced.recycle()
-        onProgress(85)
-        val sharp = PicxelRustBridge.rgbaBytesToBitmap(
-            PicxelRustBridge.applyEffect(up.toRgbaBytes(), outW, outH, "sharpen", 20, 0, 0, 0f),
-            outW, outH,
-        )
-        up.recycle()
+        cm.postConcat(tone)
+        val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
+            colorFilter = android.graphics.ColorMatrixColorFilter(cm)
+        }
+        c.drawBitmap(scaled, 0f, 0f, p)
+        if (scaled !== enhanced) scaled.recycle()
         onProgress(100)
-        return sharp
+        return enhanced
     }
 }

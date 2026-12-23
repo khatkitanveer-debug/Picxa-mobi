@@ -7,25 +7,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 // ---------------------------------------------------------------------------
-// Picxel design language: Picsart-inspired deep matte dark-gray editor.
-// #121212 canvas, #1E1E1E sheets, #242424 raised panels, crisp white text,
-// subtle magenta active indicators.
+// Picxel design language: authentic Picsart Pro deep matte dark editor.
+// #0D0D0F canvas, #18181B floating sheets, #1E1E22 raised pills,
+// #27272A hairline borders, #E11D8F / #D946EF magenta-purple accents.
 // ---------------------------------------------------------------------------
 
 object PicxelColors {
-    const val AccentHex = "#E5397E"
-    val Background = Color(0xFF121212)
-    val Canvas = Color(0xFF121212)
-    val Panel = Color(0xFF1E1E1E)
-    val PanelRaised = Color(0xFF242424)
-    val Divider = Color(0xFF333333)
-    val TextPrimary = Color(0xFFF2F2F2)
-    val TextSecondary = Color(0xFF9E9E9E)
-    val Accent = Color(0xFFE5397E)       // magenta
-    val AccentSoft = Color(0xFFB388FF)   // purple highlight
-    val Danger = Color(0xFFEF5350)
-    val Ok = Color(0xFF66BB6A)
-    val MaskRed = Color(0x80E5394B)      // semi-transparent red object mask
+    const val AccentHex = "#E11D8F"
+    val Background = Color(0xFF0D0D0F)
+    val Canvas = Color(0xFF0D0D0F)
+    val Panel = Color(0xFF18181B)
+    val PanelRaised = Color(0xFF1E1E22)
+    val Divider = Color(0xFF27272A)
+    val BorderStrong = Color(0xFF2E2E34)
+    val TextPrimary = Color(0xFFF5F5F7)
+    val TextSecondary = Color(0xFFA1A1AA)
+    val Accent = Color(0xFFE11D8F)       // Picsart magenta
+    val AccentSoft = Color(0xFFD946EF)   // vivid orchid-purple
+    val AiPurple = Color(0xFF9333EA)     // AI badge gradient partner
+    val Danger = Color(0xFFEF4444)
+    val Ok = Color(0xFF4ADE80)
+    val MaskRed = Color(0x80E11D48)      // semi-transparent red object mask
 }
 
 private val PicxelScheme = darkColorScheme(

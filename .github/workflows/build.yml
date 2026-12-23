@@ -80,6 +80,46 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Bundle offline ONNX AI models into assets/models
+        run: |
+          mkdir -p app/src/main/assets/models
+          download_with_fallback() {
+            local dest="$1"
+            local min_bytes="$2"
+            shift 2
+            if [ -f "$dest" ] && [ "$(wc -c < "$dest")" -ge "$min_bytes" ]; then
+              echo "Already present: $dest"
+              return 0
+            fi
+            for url in "$@"; do
+              echo "Fetching $dest from $url ..."
+              if curl -fSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 300 -o "${dest}.part" "$url"; then
+                local sz
+                sz="$(wc -c < "${dest}.part")"
+                if [ "$sz" -ge "$min_bytes" ]; then
+                  mv "${dest}.part" "$dest"
+                  echo "Bundled $dest (${sz} bytes)"
+                  return 0
+                fi
+                echo "::warning::Downloaded $url was too small (${sz} bytes)"
+              else
+                echo "::warning::Failed downloading from $url"
+              fi
+              rm -f "${dest}.part"
+            done
+            echo "::warning::Could not bundle $dest from any mirror; app will fall back to runtime mirrors / offline native engine."
+            return 0
+          }
+          download_with_fallback "app/src/main/assets/models/u2netp.onnx" 1000000 \
+            "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx" \
+            "https://github.com/onnx/models/raw/main/validated/vision/body_analysis/u2net/u2netp.onnx"
+          download_with_fallback "app/src/main/assets/models/realesrgan_x2.onnx" 5000000 \
+            "https://huggingface.co/notaneimu/onnx-image-models/resolve/main/2x-realesrgan-x2plus.onnx" \
+            "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/main/real_esrgan_x2.onnx"
+          download_with_fallback "app/src/main/assets/models/lama_fp32.onnx" 50000000 \
+            "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx"
+          ls -lh app/src/main/assets/models/ || true
+
       - name: Compute consistent app version for APK + OTA
         run: |
           CODE="${GITHUB_RUN_NUMBER:-1}"

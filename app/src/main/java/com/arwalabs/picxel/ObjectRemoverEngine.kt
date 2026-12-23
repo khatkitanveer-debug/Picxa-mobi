@@ -65,17 +65,12 @@ class ObjectRemoverEngine(context: Context) {
         val cw = x1 - x0 + 1
         val ch = y1 - y0 + 1
 
-        val cropBytes = PicxelRustBridge.rgbaBytesToBitmap(
-            src.toRgbaBytes(), w, h
-        ).let { full -> Bitmap.createBitmap(full, x0, y0, cw, ch) }
-        // note: toRgbaBytes of src repeated per call is heavy on export path;
-        // acceptable for a one-shot removal operation.
+        val cropBytes = Bitmap.createBitmap(src, x0, y0, cw, ch)
 
-        // -------- 3. inpaint the crop: LaMa when downloaded, Telea otherwise.
-        //        A LaMa runtime failure (NNAPI / session / corrupt output)
-        //        also falls back to Telea instead of erroring out.
+        // -------- 3. inpaint the crop: LaMa when ready, Telea/diffusion otherwise.
         val fixedCrop: Bitmap
         val lama = AiModels.OBJ_LAMA
+        manager.extractBundledIfPresent(lama)
         if (useAi && manager.isDownloaded(lama)) {
             onProgress(5)
             fixedCrop = try {
@@ -94,38 +89,33 @@ class ObjectRemoverEngine(context: Context) {
 
         // -------- 4. feathered paste back at original resolution
         val feather = featherMask(maskBytes, w, h, x0, y0, cw, ch)
-        val baseCrop = Bitmap.createBitmap(
-            PicxelRustBridge.rgbaBytesToBitmap(src.toRgbaBytes(), w, h),
-            x0, y0, cw, ch,
-        )
-        val layerBytes = ByteArray(cw * ch * 4)
-        val fixedRaw = fixedCrop.toRgbaBytes()
+        val result = src.copy(Bitmap.Config.ARGB_8888, true)
+        val basePx = IntArray(cw * ch)
+        src.getPixels(basePx, 0, cw, x0, y0, cw, ch)
+        val fixedPx = IntArray(cw * ch)
+        fixedCrop.getPixels(fixedPx, 0, cw, 0, 0, cw, ch)
         for (i in 0 until cw * ch) {
-            val a = feather[i].toInt() and 0xFF
-            layerBytes[i * 4] = fixedRaw[i * 4]
-            layerBytes[i * 4 + 1] = fixedRaw[i * 4 + 1]
-            layerBytes[i * 4 + 2] = fixedRaw[i * 4 + 2]
-            layerBytes[i * 4 + 3] = a.toByte()
+            val a = (feather[i].toInt() and 0xFF) / 255f
+            val bp = basePx[i]
+            val fp = fixedPx[i]
+            val br = (bp shr 16) and 0xFF
+            val bg = (bp shr 8) and 0xFF
+            val bb = bp and 0xFF
+            val fr = (fp shr 16) and 0xFF
+            val fg = (fp shr 8) and 0xFF
+            val fb = fp and 0xFF
+            val nr = (br * (1f - a) + fr * a).toInt().coerceIn(0, 255)
+            val ng = (bg * (1f - a) + fg * a).toInt().coerceIn(0, 255)
+            val nb = (bb * (1f - a) + fb * a).toInt().coerceIn(0, 255)
+            basePx[i] = (bp and 0xFF000000.toInt()) or (nr shl 16) or (ng shl 8) or nb
         }
-        val layerBmp = PicxelRustBridge.rgbaBytesToBitmap(layerBytes, cw, ch, hasAlpha = true)
-        val blendedCrop = PicxelRustBridge.rgbaBytesToBitmap(
-            PicxelRustBridge.blendLayers(baseCrop.toRgbaBytes(), layerBmp.toRgbaBytes(), cw, ch, "normal", 1.0f),
-            cw, ch,
-        )
-        baseCrop.recycle()
-        layerBmp.recycle()
+        result.setPixels(basePx, 0, cw, x0, y0, cw, ch)
         fixedCrop.recycle()
-        onProgress(95)
-
-        val result = src.copy(Bitmap.Config.ARGB_8888, false)
-        val canvas = android.graphics.Canvas(result)
-        canvas.drawBitmap(blendedCrop, x0.toFloat(), y0.toFloat(), Paint(Paint.FILTER_BITMAP_FLAG))
-        blendedCrop.recycle()
         onProgress(100)
         result
     }
 
-    /** Instant Rust Telea inpainting over the padded crop (offline path). */
+    /** Instant Rust Telea inpainting with pure-Kotlin diffusion fallback. */
     private fun teleaInpaintCrop(
         crop: Bitmap,
         maskBytes: ByteArray,
@@ -138,8 +128,46 @@ class ObjectRemoverEngine(context: Context) {
                 cropMask[y * cw + x] = maskBytes[(y0 + y) * w + (x0 + x)]
             }
         }
-        val out = PicxelRustBridge.inpaintTelea(crop.toRgbaBytes(), cw, ch, cropMask, 8)
-        return PicxelRustBridge.rgbaBytesToBitmap(out, cw, ch)
+        if (PicxelRustBridge.isNativeAvailable) {
+            val nativeRes = runCatching {
+                val out = PicxelRustBridge.inpaintTelea(crop.toRgbaBytes(), cw, ch, cropMask, 8)
+                PicxelRustBridge.rgbaBytesToBitmap(out, cw, ch)
+            }
+            if (nativeRes.isSuccess) return nativeRes.getOrThrow()
+        }
+        // Pure-Kotlin iterative boundary-fill fallback
+        val px = IntArray(cw * ch)
+        crop.getPixels(px, 0, cw, 0, 0, cw, ch)
+        val filled = BooleanArray(cw * ch) { (cropMask[it].toInt() and 0xFF) <= 24 }
+        repeat(32) {
+            var changed = false
+            for (y in 0 until ch) {
+                for (x in 0 until cw) {
+                    val idx = y * cw + x
+                    if (filled[idx]) continue
+                    var r = 0; var g = 0; var b = 0; var cnt = 0
+                    for (dy in -1..1) for (dx in -1..1) {
+                        val nx = x + dx; val ny = y + dy
+                        if (nx in 0 until cw && ny in 0 until ch && filled[ny * cw + nx]) {
+                            val np = px[ny * cw + nx]
+                            r += (np shr 16) and 0xFF
+                            g += (np shr 8) and 0xFF
+                            b += np and 0xFF
+                            cnt++
+                        }
+                    }
+                    if (cnt > 0) {
+                        px[idx] = (0xFF shl 24) or ((r / cnt) shl 16) or ((g / cnt) shl 8) or (b / cnt)
+                        filled[idx] = true
+                        changed = true
+                    }
+                }
+            }
+            if (!changed) return@repeat
+        }
+        val out = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+        out.setPixels(px, 0, cw, 0, 0, cw, ch)
+        return out
     }
 
     /** Run LaMa on the padded crop, resized to the network input, then back. */

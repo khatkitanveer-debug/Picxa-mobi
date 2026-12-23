@@ -99,6 +99,9 @@ sealed class EditOp {
     data class Effect(val id: String, val strength: Int, val fade: Int, val blend: Int, val angle: Float) : EditOp() {
         override fun label() = "Effect"
     }
+    data class Preset(val presetJson: String, val strength: Int, val fade: Int, val blend: Int) : EditOp() {
+        override fun label() = "Effect"
+    }
     data class Enhance(val strength: Int) : EditOp() {
         override fun label() = "Enhance"
     }
@@ -500,16 +503,47 @@ class EditorViewModel : ViewModel() {
                 bridge.rgbaBytesToBitmap(out, w, h, hasAlpha = true)
             }
             is EditOp.Adjust -> {
-                val out = bridge.applyAdjust(base.toRgbaBytes(), w, h, op.json)
-                bridge.rgbaBytesToBitmap(out, w, h)
+                if (bridge.isNativeAvailable) {
+                    runCatching {
+                        val out = bridge.applyAdjust(base.toRgbaBytes(), w, h, op.json)
+                        bridge.rgbaBytesToBitmap(out, w, h)
+                    }.getOrElse { PresetRenderer.applyAdjustJsonFallback(base, op.json) }
+                } else {
+                    PresetRenderer.applyAdjustJsonFallback(base, op.json)
+                }
             }
             is EditOp.Effect -> {
-                val out = bridge.applyEffect(base.toRgbaBytes(), w, h, op.id, op.strength, op.fade, op.blend, op.angle)
-                bridge.rgbaBytesToBitmap(out, w, h)
+                if (bridge.isNativeAvailable) {
+                    runCatching {
+                        val out = bridge.applyEffect(base.toRgbaBytes(), w, h, op.id, op.strength, op.fade, op.blend, op.angle)
+                        bridge.rgbaBytesToBitmap(out, w, h)
+                    }.getOrElse {
+                        val p = BUILTIN_EFFECT_PRESETS.firstOrNull { it.baseEffect == op.id || it.id == op.id }
+                            ?: EffectPreset(op.id, op.id, "FX", baseEffect = op.id)
+                        PresetRenderer.applyPreset(base, p, op.strength, op.fade, op.blend)
+                    }
+                } else {
+                    val p = BUILTIN_EFFECT_PRESETS.firstOrNull { it.baseEffect == op.id || it.id == op.id }
+                        ?: EffectPreset(op.id, op.id, "FX", baseEffect = op.id)
+                    PresetRenderer.applyPreset(base, p, op.strength, op.fade, op.blend)
+                }
+            }
+            is EditOp.Preset -> {
+                val preset = EffectPreset.fromJsonString(op.presetJson)
+                    ?: return@withContext base.copy(Bitmap.Config.ARGB_8888, false)
+                PresetRenderer.applyPreset(base, preset, op.strength, op.fade, op.blend)
             }
             is EditOp.Enhance -> {
-                val out = bridge.autoEnhance(base.toRgbaBytes(), w, h, op.strength)
-                bridge.rgbaBytesToBitmap(out, w, h)
+                if (bridge.isNativeAvailable) {
+                    runCatching {
+                        val out = bridge.autoEnhance(base.toRgbaBytes(), w, h, op.strength)
+                        bridge.rgbaBytesToBitmap(out, w, h)
+                    }.getOrElse {
+                        PresetRenderer.applyPreset(base, EffectPreset("tr_crisp_studio", "Enhance", "Trending", exposure = 6f, contrast = 22f, saturation = 12f), op.strength)
+                    }
+                } else {
+                    PresetRenderer.applyPreset(base, EffectPreset("tr_crisp_studio", "Enhance", "Trending", exposure = 6f, contrast = 22f, saturation = 12f), op.strength)
+                }
             }
             is EditOp.Curves -> {
                 val out = bridge.applyCurves(base.toRgbaBytes(), w, h, op.master, op.r, op.g, op.b)

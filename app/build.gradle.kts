@@ -31,10 +31,10 @@ android {
         // On-demand AI model sources. Point these at your own GitHub Releases
         // (or Hugging Face repos) after forking; SHA-256 left empty means the
         // downloader skips verification for that model.
-        buildConfigField("String", "MODEL_U2NETP_URL", "\"https://github.com/onnx/models/raw/main/validated/vision/body_analysis/u2net/u2netp.onnx\"")
+        buildConfigField("String", "MODEL_U2NETP_URL", "\"https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx\"")
         buildConfigField("String", "MODEL_BIREFNET_URL", "\"https://huggingface.co/ZhengPeng7/BiRefNet/resolve/main/model.onnx\"")
         buildConfigField("String", "MODEL_LAMA_URL", "\"https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx\"")
-        buildConfigField("String", "MODEL_REALESRGAN_URL", "\"https://github.com/khatkitanveer-debug/Picxa-mobi/releases/download/models-v1/realesrgan_x2.onnx\"")
+        buildConfigField("String", "MODEL_REALESRGAN_URL", "\"https://huggingface.co/notaneimu/onnx-image-models/resolve/main/2x-realesrgan-x2plus.onnx\"")
         buildConfigField("String", "SHA_U2NETP", "\"\"")
         buildConfigField("String", "SHA_BIREFNET", "\"\"")
         buildConfigField("String", "SHA_LAMA", "\"\"")

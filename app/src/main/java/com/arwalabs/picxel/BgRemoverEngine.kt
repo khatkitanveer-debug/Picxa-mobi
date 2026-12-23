@@ -34,10 +34,10 @@ class BgRemoverEngine(context: Context) {
         refine: Boolean = true,
         onProgress: (Int) -> Unit = {},
     ): Bitmap = withContext(Dispatchers.Default) {
+        manager.extractBundledIfPresent(model)
         if (!manager.isDownloaded(model)) {
             throw IllegalStateException(
-                "The ${model.displayName} model is not downloaded yet " +
-                    "(~${model.sizeBytes / 1_000_000} MB) — download it first",
+                "The ${model.displayName} model is not ready yet — connect briefly to fetch it once, then it runs offline",
             )
         }
         onProgress(5)
@@ -70,7 +70,7 @@ class BgRemoverEngine(context: Context) {
         onProgress(80)
 
         // -------- 2. alpha map -> bytes (sigmoid optional, clamp, upscale)
-        val plane = map.size / (S * S)
+        val plane = (map.size / (S * S)).coerceAtLeast(1)
         val alphaSmall = ByteArray(S * S)
         for (i in 0 until S * S) {
             var v = map[(plane - 1) * S * S + i]
@@ -96,21 +96,27 @@ class BgRemoverEngine(context: Context) {
         }
         onProgress(88)
 
-        // -------- 3. guided-filter refinement + decontamination (Rust)
-        val outBytes = if (refine) {
-            PicxelRustBridge.refineMatte(src.toRgbaBytes(), alphaBytes, w, h, radius = 6, eps = 0.0001f)
-        } else {
-            val rgb = src.toRgbaBytes()
-            val layer = ByteArray(rgb.size)
-            for (i in alphaBytes.indices) {
-                layer[i * 4] = rgb[i * 4]
-                layer[i * 4 + 1] = rgb[i * 4 + 1]
-                layer[i * 4 + 2] = rgb[i * 4 + 2]
-                layer[i * 4 + 3] = alphaBytes[i]
+        // -------- 3. guided-filter refinement + decontamination (Rust, with Kotlin fallback)
+        if (refine && PicxelRustBridge.isNativeAvailable) {
+            val refined = runCatching {
+                val outBytes = PicxelRustBridge.refineMatte(src.toRgbaBytes(), alphaBytes, w, h, radius = 6, eps = 0.0001f)
+                PicxelRustBridge.rgbaBytesToBitmap(outBytes, w, h, hasAlpha = true)
             }
-            layer
+            if (refined.isSuccess) {
+                onProgress(100)
+                return@withContext refined.getOrThrow()
+            }
         }
+        val srcPx = IntArray(w * h)
+        src.getPixels(srcPx, 0, w, 0, 0, w, h)
+        for (i in alphaBytes.indices) {
+            val a = alphaBytes[i].toInt() and 0xFF
+            srcPx[i] = (a shl 24) or (srcPx[i] and 0x00FFFFFF)
+        }
+        val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        outBmp.setHasAlpha(true)
+        outBmp.setPixels(srcPx, 0, w, 0, 0, w, h)
         onProgress(100)
-        PicxelRustBridge.rgbaBytesToBitmap(outBytes, w, h, hasAlpha = true)
+        outBmp
     }
 }

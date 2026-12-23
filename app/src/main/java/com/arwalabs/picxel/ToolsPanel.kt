@@ -94,27 +94,40 @@ import kotlin.math.min
 // Tool catalog (18 tools)
 // ---------------------------------------------------------------------------
 
-data class ToolDef(val id: String, val name: String, val icon: ImageVector)
+data class ToolDef(
+    val id: String,
+    val name: String,
+    val icon: ImageVector,
+    val showAiBadge: Boolean = false,
+)
 
+/**
+ * Exact 5-row Picsart Pro 4-column grid layout:
+ *  Row 1: Crop, Free Crop, Shape Crop, Dispersion
+ *  Row 2: Clone, AI Replace, Stretch, Motion
+ *  Row 3: Selection, Curves, Adjust, Enhance
+ *  Row 4: Tilt Shift, Perspective, Resize, Flip/Rotate
+ *  Row 5: AI Enhance, AI Expand (with tiny purple Ai badge)
+ */
 val TOOLS = listOf(
-    ToolDef("crop", "Crop", Icons.Filled.Crop),
-    ToolDef("freecrop", "Free Crop", Icons.Filled.Transform),
-    ToolDef("shapecrop", "Shape Crop", Icons.Filled.Lens),
-    ToolDef("dispersion", "Dispersion", Icons.Filled.Texture),
-    ToolDef("clone", "Clone", Icons.Filled.Brush),
-    ToolDef("stretch", "Stretch", Icons.Filled.MoveUp),
-    ToolDef("motion", "Motion", Icons.Filled.Transform),
-    ToolDef("selection", "Selection", Icons.Filled.Build),
-    ToolDef("curves", "Curves", Icons.Filled.Tonality),
-    ToolDef("adjust", "Adjust", Icons.Filled.Tune),
-    ToolDef("enhance", "Enhance", Icons.Filled.AutoFixHigh),
-    ToolDef("tiltshift", "Tilt Shift", Icons.Filled.PhotoSizeSelectLarge),
-    ToolDef("perspective", "Perspective", Icons.Filled.Transform),
-    ToolDef("resize", "Resize", Icons.Filled.PhotoSizeSelectLarge),
-    ToolDef("fliprotate", "Flip/Rotate", Icons.Filled.RotateRight),
-    ToolDef("ai_enhance", "AI Enhance", Icons.Filled.AutoAwesome),
-    ToolDef("ai_replace", "AI Replace", Icons.Filled.FormatColorFill),
-    ToolDef("ai_expand", "AI Expand", Icons.Filled.Palette),
+    ToolDef("crop", "Crop", PicxelIcons.Crop),
+    ToolDef("freecrop", "Free Crop", PicxelIcons.FreeCrop),
+    ToolDef("shapecrop", "Shape Crop", PicxelIcons.ShapeCrop),
+    ToolDef("dispersion", "Dispersion", PicxelIcons.Dispersion),
+    ToolDef("clone", "Clone", PicxelIcons.Clone),
+    ToolDef("ai_replace", "AI Replace", PicxelIcons.AiReplace),
+    ToolDef("stretch", "Stretch", PicxelIcons.Stretch),
+    ToolDef("motion", "Motion", PicxelIcons.Motion),
+    ToolDef("selection", "Selection", PicxelIcons.Selection),
+    ToolDef("curves", "Curves", PicxelIcons.Curves),
+    ToolDef("adjust", "Adjust", PicxelIcons.Adjust),
+    ToolDef("enhance", "Enhance", PicxelIcons.Enhance),
+    ToolDef("tiltshift", "Tilt Shift", PicxelIcons.TiltShift),
+    ToolDef("perspective", "Perspective", PicxelIcons.Perspective),
+    ToolDef("resize", "Resize", PicxelIcons.Resize),
+    ToolDef("fliprotate", "Flip/Rotate", PicxelIcons.FlipRotate),
+    ToolDef("ai_enhance", "AI Enhance", PicxelIcons.AiEnhance),
+    ToolDef("ai_expand", "AI Expand", PicxelIcons.AiExpand, showAiBadge = true),
 )
 
 // ---------------------------------------------------------------------------
@@ -162,41 +175,42 @@ class MaskPainter {
 
 @Composable
 fun ToolsPanel(vm: EditorViewModel, activeTool: MutableState<String?>, bridge: ToolBridge) {
-    val tool = activeTool.value
-    if (tool == null) {
-        // Picsart-style sheet slides up from the bottom bar on every open
-        val appear = remember { MutableTransitionState(false).apply { targetState = true } }
-        AnimatedVisibility(
-            visibleState = appear,
-            enter = slideInVertically(tween(260)) { it / 3 } + fadeIn(tween(220)),
-            exit = slideOutVertically(tween(180)) { it / 3 } + fadeOut(tween(140)),
-        ) {
-            ToolGrid(onSelect = { activeTool.value = it })
-        }
-    } else {
+    val tool = activeTool.value ?: return
+    Surface(
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        color = PicxelColors.Panel,
+        border = BorderStroke(1.dp, PicxelColors.Divider),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .height(230.dp)
+                .height(236.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     TOOLS.firstOrNull { it.id == tool }?.name ?: tool,
                     style = MaterialTheme.typography.titleSmall,
                     color = PicxelColors.TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.weight(1f))
-                Text(
-                    "Back",
-                    color = PicxelColors.TextSecondary,
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .background(PicxelColors.PanelRaised, RoundedCornerShape(12.dp))
-                        .clickable { activeTool.value = null }
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                )
+                Surface(
+                    onClick = { activeTool.value = null },
+                    shape = RoundedCornerShape(10.dp),
+                    color = PicxelColors.PanelRaised,
+                    border = BorderStroke(1.dp, PicxelColors.Divider),
+                ) {
+                    Text(
+                        "Back",
+                        color = PicxelColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
             }
             Spacer(Modifier.height(8.dp))
             when (tool) {
@@ -224,52 +238,99 @@ fun ToolsPanel(vm: EditorViewModel, activeTool: MutableState<String?>, bridge: T
 }
 
 // ---------------------------------------------------------------------------
-// Grid
+// Left-anchored Picsart Pro 4-column floating Tools popover
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun ToolGrid(onSelect: (String) -> Unit) {
-    // Picsart-style floating sheet: matte #1C1C1E panel with rounded top
-    // corners anchored right above the Tools tab, left-aligned 4-column grid
-    // of crisp white 25dp icons with balanced 12sp labels.
-    Surface(
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        color = SheetColor,
-        border = BorderStroke(1.dp, GlassBorderColor),
-        shadowElevation = 12.dp,
-        modifier = Modifier.fillMaxWidth(),
+fun ToolsPopoverGrid(
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val appear = remember { MutableTransitionState(false).apply { targetState = true } }
+    AnimatedVisibility(
+        visibleState = appear,
+        enter = slideInVertically(tween(220)) { it / 4 } + fadeIn(tween(180)),
+        exit = slideOutVertically(tween(160)) { it / 4 } + fadeOut(tween(120)),
+        modifier = modifier,
     ) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(4),
-            modifier = Modifier.fillMaxWidth().height(214.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
+        Surface(
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            color = PicxelColors.Panel,
+            border = BorderStroke(1.dp, PicxelColors.Divider),
+            shadowElevation = 14.dp,
+            modifier = Modifier.width(268.dp),
         ) {
-            items(TOOLS) { tool ->
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(PicxelColors.PanelRaised, RoundedCornerShape(16.dp))
-                        .border(1.dp, GlassBorderColor, RoundedCornerShape(16.dp))
-                        .clickable { onSelect(tool.id) }
-                        .padding(vertical = 13.dp, horizontal = 2.dp),
-                ) {
-                    Icon(
-                        tool.icon,
-                        contentDescription = tool.name,
-                        tint = PicxelColors.TextPrimary,
-                        modifier = Modifier.size(25.dp),
-                    )
-                    Spacer(Modifier.height(7.dp))
-                    Text(
-                        tool.name,
-                        fontSize = 12.sp,
-                        color = PicxelColors.TextPrimary,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
+            Column(Modifier.fillMaxWidth()) {
+                val rows = TOOLS.chunked(4)
+                rows.forEachIndexed { rowIdx, rowTools ->
+                    if (rowIdx > 0) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(0.75.dp)
+                                .background(PicxelColors.Divider),
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        for (colIdx in 0 until 4) {
+                            val tool = rowTools.getOrNull(colIdx)
+                            if (tool != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onSelect(tool.id) }
+                                        .padding(vertical = 12.dp, horizontal = 2.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                    ) {
+                                        Box(contentAlignment = Alignment.TopEnd) {
+                                            Icon(
+                                                tool.icon,
+                                                contentDescription = tool.name,
+                                                tint = PicxelColors.TextPrimary,
+                                                modifier = Modifier
+                                                    .padding(top = 2.dp, end = 4.dp)
+                                                    .size(22.dp),
+                                            )
+                                            if (tool.showAiBadge) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .background(
+                                                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                                                listOf(PicxelColors.AccentSoft, PicxelColors.AiPurple),
+                                                            ),
+                                                            RoundedCornerShape(6.dp),
+                                                        )
+                                                        .padding(horizontal = 3.5.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text(
+                                                        "Ai",
+                                                        color = Color.White,
+                                                        fontSize = 8.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        lineHeight = 9.sp,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.height(5.dp))
+                                        Text(
+                                            tool.name,
+                                            fontSize = 10.sp,
+                                            color = PicxelColors.TextPrimary,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1199,41 +1260,31 @@ private fun FlipRotateToolPanel(vm: EditorViewModel) {
     }
 }
 
-/** AI Enhance: Real-ESRGAN x2 when downloaded; instant offline Rust Super-Enhance otherwise. */
+/** AI Enhance: bundled offline Real-ESRGAN x2 with automatic native/Kotlin Super-Enhance fallback. */
 @Composable
 private fun AiEnhanceToolPanel(vm: EditorViewModel) {
     val manager = remember { AiModelManager(AppContext.get()) }
     val model = AiModels.UPSCALE
-    val downloaded = remember { mutableStateOf(manager.isDownloaded(model)) }
-    val running = remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    val download = remember { ModelDownloadController() }
+    val ready = remember { mutableStateOf(manager.isDownloaded(model)) }
 
     Column {
-        Text(model.description, color = PicxelColors.TextSecondary, fontSize = 11.sp)
-        if (!downloaded.value) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Real-ESRGAN is not downloaded yet, so AI Enhance runs the instant offline Super-Enhance engine (denoise + tone + clarity + x2).",
-                color = PicxelColors.TextSecondary,
-                fontSize = 11.sp,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
+        Text(
+            if (ready.value) {
+                "Offline Real-ESRGAN x2 model is ready — sharpens, denoises and enhances instantly."
+            } else {
+                "Instant offline Super-Enhance is ready (denoise + auto tone + clarity + x2 upscale)."
+            },
+            color = PicxelColors.TextSecondary,
+            fontSize = 11.sp,
+        )
+        Spacer(Modifier.height(10.dp))
         ActionButton(
-            if (downloaded.value) "AI Enhance (Real-ESRGAN x2)" else "AI Enhance (instant, offline)",
+            if (ready.value) "Run AI Enhance (Offline)" else "Run AI Enhance",
             enabled = !vm.busy.value,
         ) {
             vm.commit(EditOp.AiUpscale())
         }
-        if (!downloaded.value) {
-            Spacer(Modifier.height(6.dp))
-            ActionButton("Download Real-ESRGAN model (${model.sizeBytes / 1_000_000} MB)") {
-                download.start(model, scope, manager) { downloaded.value = true }
-            }
-        }
     }
-    ModelDownloadSheet(download)
 }
 
 /** AI Expand: bigger canvas with mirror padding now, LaMa outpaint hook. */

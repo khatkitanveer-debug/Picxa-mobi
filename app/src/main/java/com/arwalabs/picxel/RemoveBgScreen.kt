@@ -116,6 +116,7 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
     }
 
     LaunchedEffect(uri) {
+        withContext(Dispatchers.IO) { manager.extractBundledIfPresent(AiModels.BG_FAST) }
         source.value = withContext(Dispatchers.IO) { PicxelRustBridge.decodeUri(Uri.parse(uri), 1440) }
     }
 
@@ -254,27 +255,30 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
         Column(Modifier.fillMaxSize()) {
             // top bar
             Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 6.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .background(PicxelColors.Background)
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 GlassIconButton(
-                    icon = Icons.Filled.ArrowBack,
+                    icon = PicxelIcons.Back,
                     contentDescription = "Back",
                     onClick = onBack,
                 )
                 Text(
-                    "Remove Background",
+                    "Remove BG",
                     color = PicxelColors.TextPrimary,
                     style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(start = 4.dp),
                 )
                 GlassIconButton(
-                    icon = Icons.Filled.Download,
+                    icon = PicxelIcons.Download,
                     contentDescription = "Save PNG",
                     onClick = { showSaveDialog.value = true },
                     enabled = cutout.value != null,
-                    tint = PicxelColors.Ok,
+                    tint = PicxelColors.TextPrimary,
                 )
             }
 
@@ -320,11 +324,11 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                 }
             }
 
-            // bottom controls: matte Picsart-style sheet with rounded top corners
+            // bottom controls: matte Picsart Pro sheet with 16dp top corners
             Surface(
-                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-                color = SheetColor,
-                border = BorderStroke(1.dp, GlassBorderColor),
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                color = PicxelColors.Panel,
+                border = BorderStroke(1.dp, PicxelColors.Divider),
                 shadowElevation = 12.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -443,12 +447,9 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                     FilterChip(selected = shadow.value, onClick = { shadow.value = !shadow.value }, label = { Text("Drop shadow", fontSize = 11.sp) })
                     Spacer(Modifier.weight(1f))
                     if (cutout.value == null) {
+                        val ready = manager.isDownloaded(model.value)
                         ActionButton(
-                            if (manager.isDownloaded(model.value)) {
-                                "Remove background"
-                            } else {
-                                "Download model (${model.value.sizeBytes / 1_000_000} MB) & remove"
-                            },
+                            if (ready) "Remove BG" else "Fetch model & remove",
                             enabled = !running.value,
                         ) {
                             if (manager.isDownloaded(model.value)) {

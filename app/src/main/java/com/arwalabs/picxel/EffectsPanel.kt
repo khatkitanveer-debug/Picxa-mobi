@@ -2,16 +2,16 @@ package com.arwalabs.picxel
 
 import android.graphics.Bitmap
 import android.util.Log
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,109 +22,135 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Effects tab: iOS-style glass category pills + live preview thumbnail strip
- * (each thumbnail is rendered through the same Rust engine on a small proxy
- * of the photo) + strength / fade / blend sliders. Tapping an effect previews
- * it live; Apply commits it to the edit graph.
- *
- * Crash-safety contract: every native call is wrapped, thumbnails render
- * sequentially (bounded) on Dispatchers.Default from a tiny ~140px seed, and
- * quick tab switches cancel cleanly through isActive checks — a failure can
- * never bubble out of a LaunchedEffect and kill the process.
+ * Picsart Pro Effects sheet:
+ *  - Persistent offline Favorites tab (stores full preset recipes)
+ *  - 68+ built-in studio presets across 7 curated categories
+ *  - Live online Trending feed (GitHub raw JSON cached offline in filesDir)
+ *  - Corner heart toggle on every thumbnail
+ *  - Inline Intensity, Opacity/Fade, and Blend mode controls
  */
 @Composable
 fun EffectsPanel(vm: EditorViewModel) {
-    val categories = listOf("SIMPLE", "FX", "B&W", "BLUR", "COLORS")
-    val category = remember { mutableStateOf("SIMPLE") }
-    val selected = remember { mutableStateOf("none") }
-    // EditOp.Effect takes Int strength/fade/blend, so keep them as Int states
-    // and convert only at the SliderRow boundary (which works in Float).
-    val strength = remember { mutableIntStateOf(80) }
+    val scope = rememberCoroutineScope()
+    val repo = remember { EffectsRepository(AppContext.get()) }
+    var favorites by remember { mutableStateOf(repo.loadFavorites()) }
+    var remotePresets by remember { mutableStateOf(repo.loadCachedRemote()) }
+    var syncing by remember { mutableStateOf(false) }
+    var syncHint by remember { mutableStateOf("") }
+
+    var category by remember { mutableStateOf("Trending") }
+    var selectedPreset by remember { mutableStateOf<EffectPreset?>(null) }
+    val strength = remember { mutableIntStateOf(85) }
     val fade = remember { mutableIntStateOf(0) }
     val blend = remember { mutableIntStateOf(0) }
 
     val thumbs = remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
     val thumbSeed = remember { mutableStateOf<Bitmap?>(null) }
 
-    // Build a ~140px seed thumbnail from the proxy. Fully guarded: any
-    // failure (recycled proxy after undo, OOM on a low-RAM device, native
-    // error) falls back to a framework downscale or leaves placeholders.
-    LaunchedEffect(vm.preview.value) {
+    // Fetch live online trending catalog quietly on open
+    fun syncRemoteFeed(manual: Boolean = false) {
+        if (syncing) return
+        syncing = true
+        scope.launch {
+            val res = repo.fetchRemoteCatalog()
+            syncing = false
+            res.onSuccess { list ->
+                if (list.isNotEmpty()) {
+                    remotePresets = list
+                    if (manual) syncHint = "Synced ${list.size} online presets"
+                }
+            }.onFailure {
+                if (manual) syncHint = "Offline — using saved & built-in presets"
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { syncRemoteFeed(manual = false) }
+
+    val mergedPresets = remember(remotePresets) {
+        val byId = LinkedHashMap<String, EffectPreset>()
+        BUILTIN_EFFECT_PRESETS.forEach { byId[it.id] = it }
+        remotePresets.forEach { byId[it.id] = it }
+        byId.values.toList()
+    }
+
+    val visiblePresets = remember(category, favorites, mergedPresets) {
+        if (category == "Favorites") {
+            favorites
+        } else {
+            val list = mergedPresets.filter { it.category.equals(category, ignoreCase = true) }
+            // Put remote "HOT"/"NEW" trending items right after Original
+            val original = list.filter { it.id == "none" }
+            val remote = list.filter { it.isRemote && it.id != "none" }
+            val local = list.filter { !it.isRemote && it.id != "none" }
+            original + remote + local
+        }
+    }
+
+    // Build a small ~128px seed thumbnail from the current working proxy
+    LaunchedEffect(vm.proxy.value) {
         val p = vm.proxy.value ?: return@LaunchedEffect
         if (p.isRecycled || p.width <= 0 || p.height <= 0) return@LaunchedEffect
-        val long = maxOf(p.width, p.height)
-        val s = 140f / long
-        val w = (p.width * s).toInt().coerceAtLeast(1)
-        val h = (p.height * s).toInt().coerceAtLeast(1)
+        val longSide = maxOf(p.width, p.height)
+        val s = (128f / longSide).coerceAtMost(1f)
+        val w = (p.width * s).toInt().coerceAtLeast(16)
+        val h = (p.height * s).toInt().coerceAtLeast(16)
         val seed = withContext(Dispatchers.Default) {
-            try {
-                PicxelRustBridge.rgbaBytesToBitmap(
-                    PicxelRustBridge.resizeImage(p.toRgbaBytes(), p.width, p.height, w, h),
-                    w, h,
-                )
-            } catch (t: Throwable) {
-                Log.w("PicxelEffects", "seed resize failed; using framework downscale", t)
-                try {
-                    Bitmap.createScaledBitmap(p, w, h, true)
-                } catch (_: Throwable) {
-                    null
-                }
-            }
+            runCatching { Bitmap.createScaledBitmap(p, w, h, true) }.getOrNull()
         }
         if (isActive) thumbSeed.value = seed
     }
 
-    // Render thumbnails for the current category: sequential and bounded on
-    // Dispatchers.Default, one small effect at a time, each in its own
-    // try/catch with an isActive bail-out for quick tab switches.
-    LaunchedEffect(category.value, thumbSeed.value) {
+    // Render live filtered thumbnails for the visible category
+    LaunchedEffect(category, visiblePresets, thumbSeed.value) {
         val seed = thumbSeed.value ?: return@LaunchedEffect
         if (seed.isRecycled) return@LaunchedEffect
-        val ids = effectsFor(category.value)
         val out = withContext(Dispatchers.Default) {
             val map = mutableMapOf<String, Bitmap>()
-            val bytes = try {
-                seed.toRgbaBytes()
-            } catch (t: Throwable) {
-                Log.w("PicxelEffects", "seed pixel read failed", t)
-                null
-            }
-            if (bytes != null && bytes.size == seed.width * seed.height * 4) {
-                for (id in ids) {
-                    if (!isActive) break
-                    map[id] = try {
-                        val applied = PicxelRustBridge.applyEffect(
-                            bytes, seed.width, seed.height, id, 85, 0, 0, 20f,
-                        )
-                        PicxelRustBridge.rgbaBytesToBitmap(applied, seed.width, seed.height)
-                    } catch (_: Throwable) {
-                        seed // graceful placeholder: show the un-filtered seed
-                    }
+            for (preset in visiblePresets) {
+                if (!isActive) break
+                map[preset.id] = try {
+                    if (preset.id == "none") seed
+                    else PresetRenderer.applyPreset(seed, preset, strength = 85, fade = 0, blend = 0)
+                } catch (t: Throwable) {
+                    Log.w("PicxelEffects", "thumb failed for ${preset.id}", t)
+                    seed
                 }
             }
             map.toMap()
@@ -132,13 +158,14 @@ fun EffectsPanel(vm: EditorViewModel) {
         if (isActive) thumbs.value = out
     }
 
-    // live preview the selected effect on the real proxy
-    LaunchedEffect(selected.value, strength.value, fade.value, blend.value) {
-        if (selected.value == "none") {
+    // Live preview on the canvas
+    LaunchedEffect(selectedPreset, strength.intValue, fade.intValue, blend.intValue) {
+        val p = selectedPreset
+        if (p == null || p.id == "none") {
             vm.setPreviewOp(null)
         } else {
             vm.setPreviewOp(
-                EditOp.Effect(selected.value, strength.value, fade.value, blend.value, 20f),
+                EditOp.Preset(p.toJsonString(), strength.intValue, fade.intValue, blend.intValue),
             )
         }
     }
@@ -146,161 +173,354 @@ fun EffectsPanel(vm: EditorViewModel) {
         onDispose { vm.setPreviewOp(null) }
     }
 
-    Column(Modifier.padding(12.dp)) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Surface(
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        color = PicxelColors.Panel,
+        border = BorderStroke(1.dp, PicxelColors.Divider),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp, bottom = 10.dp),
         ) {
-            categories.forEach { c ->
-                GlassCategoryPill(
-                    label = c,
-                    selected = category.value == c,
-                    onClick = { category.value = c },
+            // Category strip + online refresh icon
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    EFFECT_CATEGORIES.forEach { cat ->
+                        val active = category == cat
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { category = cat }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (cat == "Favorites") {
+                                    Icon(
+                                        if (active || favorites.isNotEmpty()) PicxelIcons.HeartFilled else PicxelIcons.HeartOutline,
+                                        contentDescription = "Favorites",
+                                        tint = if (active) PicxelColors.Accent else PicxelColors.TextSecondary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                                Text(
+                                    text = if (cat == "Favorites" && favorites.isNotEmpty()) "Favorites (${favorites.size})" else cat,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) PicxelColors.TextPrimary else PicxelColors.TextSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                Modifier
+                                    .width(20.dp)
+                                    .height(2.dp)
+                                    .background(
+                                        if (active) Brush.horizontalGradient(listOf(PicxelColors.Accent, PicxelColors.AccentSoft))
+                                        else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
+                                        RoundedCornerShape(1.dp),
+                                    ),
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = { syncRemoteFeed(manual = true) },
+                    enabled = !syncing,
+                ) {
+                    if (syncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 1.75.dp,
+                            color = PicxelColors.AccentSoft,
+                        )
+                    } else {
+                        Icon(
+                            PicxelIcons.Refresh,
+                            contentDescription = "Sync online trending effects",
+                            tint = PicxelColors.TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            if (syncHint.isNotEmpty()) {
+                Text(
+                    syncHint,
+                    color = PicxelColors.TextSecondary,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
                 )
             }
-        }
-        Spacer(Modifier.height(8.dp))
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(effectsFor(category.value)) { id ->
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.clickable { selected.value = id },
+            Spacer(Modifier.height(4.dp))
+
+            // Thumbnails strip
+            if (visiblePresets.isEmpty() && category == "Favorites") {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(86.dp)
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    EffectThumb(id = id, bitmap = thumbs.value[id], selected = selected.value == id)
                     Text(
-                        effectLabel(id),
-                        fontSize = 10.sp,
-                        color = if (selected.value == id) PicxelColors.Accent else PicxelColors.TextSecondary,
-                        maxLines = 1,
+                        "Tap the heart on any effect to save it here for instant offline use.",
+                        color = PicxelColors.TextSecondary,
+                        fontSize = 12.sp,
                     )
                 }
+            } else {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(visiblePresets, key = { it.id }) { preset ->
+                        val isFav = favorites.any { it.id == preset.id }
+                        val isSelected = selectedPreset?.id == preset.id
+                        EffectPresetCard(
+                            preset = preset,
+                            bitmap = thumbs.value[preset.id],
+                            selected = isSelected,
+                            favorite = isFav,
+                            onSelect = {
+                                if (preset.id == "none") {
+                                    selectedPreset = null
+                                    vm.setPreviewOp(null)
+                                } else {
+                                    selectedPreset = preset
+                                }
+                            },
+                            onToggleFavorite = {
+                                favorites = repo.toggleFavorite(favorites, preset)
+                            },
+                        )
+                    }
+                }
             }
-        }
 
-        Spacer(Modifier.height(6.dp))
-        if (selected.value != "none") {
-            SliderRow("Strength", strength.value.toFloat(), 10f..100f, valueText = "${strength.value}%") {
-                strength.value = it.toInt()
-            }
-            SliderRow("Fade (mix with original)", fade.value.toFloat(), 0f..100f, valueText = "${fade.value}%") {
-                fade.value = it.toInt()
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Normal", "Multiply", "Screen", "Overlay", "Soft Light").forEachIndexed { i, name ->
-                    FilterChip(
-                        selected = blend.value == i,
-                        onClick = { blend.value = i },
-                        label = { Text(name, fontSize = 11.sp) },
+            // Inline Intensity / Opacity / Blend controls
+            val active = selectedPreset
+            if (active != null && active.id != "none") {
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.padding(horizontal = 12.dp)) {
+                    CompactEffectSlider(
+                        label = "Intensity",
+                        value = strength.intValue.toFloat(),
+                        range = 10f..100f,
+                        valueText = "${strength.intValue}%",
+                        onChange = { strength.intValue = it.toInt() },
                     )
+                    CompactEffectSlider(
+                        label = "Opacity / Fade",
+                        value = fade.intValue.toFloat(),
+                        range = 0f..100f,
+                        valueText = "${100 - fade.intValue}%",
+                        onChange = { fade.intValue = it.toInt() },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf("Normal", "Multiply", "Screen", "Overlay", "Soft Light").forEachIndexed { idx, name ->
+                                val selected = blend.intValue == idx
+                                Surface(
+                                    onClick = { blend.intValue = idx },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) PicxelColors.Accent.copy(alpha = 0.2f) else PicxelColors.PanelRaised,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) PicxelColors.Accent else PicxelColors.Divider,
+                                    ),
+                                ) {
+                                    Text(
+                                        name,
+                                        fontSize = 11.sp,
+                                        color = if (selected) PicxelColors.TextPrimary else PicxelColors.TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                vm.commit(
+                                    EditOp.Preset(active.toJsonString(), strength.intValue, fade.intValue, blend.intValue),
+                                )
+                                vm.setPreviewOp(null)
+                                selectedPreset = null
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = PicxelColors.Accent,
+                        ) {
+                            Text(
+                                "Apply",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            ActionButton("Apply effect") {
-                vm.commit(EditOp.Effect(selected.value, strength.value, fade.value, blend.value, 20f))
-                vm.setPreviewOp(null)
-                selected.value = "none"
-            }
-        } else {
-            Text("Tap a thumbnail to preview it live, then Apply.", color = PicxelColors.TextSecondary, fontSize = 11.sp)
         }
     }
 }
 
-/** iOS-style glass category pill with an animated accent border when active. */
 @Composable
-private fun GlassCategoryPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    val bg by animateColorAsState(
-        targetValue = if (selected) GlassActiveTint else GlassSurfaceColor,
-        label = "pillBg",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) GlassActiveBorder else GlassBorderColor,
-        label = "pillBorder",
-    )
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = bg,
-        border = BorderStroke(1.dp, borderColor),
+private fun EffectPresetCard(
+    preset: EffectPreset,
+    bitmap: Bitmap?,
+    selected: Boolean,
+    favorite: Boolean,
+    onSelect: () -> Unit,
+    onToggleFavorite: () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val borderColor = if (selected) PicxelColors.Accent else PicxelColors.Divider
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(72.dp)
+            .clickable { onSelect() },
     ) {
-        Text(
-            label,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) PicxelColors.TextPrimary else PicxelColors.TextSecondary,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-    }
-}
+        Box(modifier = Modifier.size(68.dp)) {
+            if (bitmap != null && !bitmap.isRecycled) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = preset.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(shape)
+                        .border(if (selected) 2.dp else 1.dp, borderColor, shape)
+                        .background(PicxelColors.PanelRaised, shape),
+                )
+            } else {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(shape)
+                        .border(if (selected) 2.dp else 1.dp, borderColor, shape)
+                        .background(PicxelColors.PanelRaised, shape),
+                ) {
+                    Text(
+                        preset.name.take(2).uppercase(),
+                        fontSize = 11.sp,
+                        color = PicxelColors.TextSecondary,
+                    )
+                }
+            }
 
-/** 64dp live-preview thumbnail with iOS-rounded corners and a glowing
- *  accent border while selected (placeholder glass card while rendering). */
-@Composable
-private fun EffectThumb(id: String, bitmap: Bitmap?, selected: Boolean) {
-    val shape = RoundedCornerShape(16.dp)
-    val borderColor = if (selected) PicxelColors.Accent else GlassBorderColor
-    val borderWidth = if (selected) 2.dp else 1.dp
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = effectLabel(id),
-            modifier = Modifier
-                .size(64.dp)
-                .border(width = borderWidth, color = borderColor, shape = shape)
-                .clip(shape)
-                .background(PicxelColors.PanelRaised, shape),
-        )
-    } else {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(64.dp)
-                .border(width = borderWidth, color = borderColor, shape = shape)
-                .background(GlassSurfaceColor, shape),
-        ) {
-            Text(
-                effectLabel(id).take(2).uppercase(),
-                fontSize = 10.sp,
-                color = PicxelColors.TextSecondary,
-            )
+            // Optional HOT / NEW pill on top-left
+            if (preset.badge.isNotBlank() && preset.id != "none") {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
+                        .background(
+                            if (preset.badge == "HOT") PicxelColors.Accent else PicxelColors.AiPurple,
+                            RoundedCornerShape(4.dp),
+                        )
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        preset.badge,
+                        color = Color.White,
+                        fontSize = 7.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            // Corner heart toggle (48dp-safe touch target with crisp inner badge)
+            if (preset.id != "none") {
+                Box(
+                    contentAlignment = Alignment.TopEnd,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .minimumInteractiveComponentSize()
+                        .clickable { onToggleFavorite() }
+                        .padding(4.dp),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .background(Color(0x990D0D0F), CircleShape),
+                    ) {
+                        Icon(
+                            if (favorite) PicxelIcons.HeartFilled else PicxelIcons.HeartOutline,
+                            contentDescription = if (favorite) "Remove ${preset.name} from favorites" else "Save ${preset.name} to favorites",
+                            tint = if (favorite) PicxelColors.Accent else Color.White,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
         }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            preset.name,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) PicxelColors.TextPrimary else PicxelColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
-data class EffectDef(val id: String, val label: String, val category: String)
-
-val EFFECTS = listOf(
-    EffectDef("none", "None", "SIMPLE"),
-    EffectDef("sharpen", "Sharpen", "SIMPLE"),
-    EffectDef("soft_focus", "Soft Focus", "SIMPLE"),
-    EffectDef("grain", "Grain", "SIMPLE"),
-    EffectDef("sepia", "Sepia", "SIMPLE"),
-    EffectDef("bw", "B&W", "SIMPLE"),
-    EffectDef("hdr_one", "HDR-ish", "FX"),
-    EffectDef("lucky", "I'm Feeling Lucky", "FX"),
-    EffectDef("glow", "Glow", "FX"),
-    EffectDef("emboss", "Emboss", "FX"),
-    EffectDef("edges", "Edges", "FX"),
-    EffectDef("cinematic1", "Cinematic 1", "FX"),
-    EffectDef("cinematic2", "Cinematic 2", "FX"),
-    EffectDef("film2", "Film 2", "FX"),
-    EffectDef("cross_process", "Cross Process", "FX"),
-    EffectDef("bw", "Mono", "B&W"),
-    EffectDef("bw_red", "Red Filter", "B&W"),
-    EffectDef("bw_soft", "Soft Mono", "B&W"),
-    EffectDef("bw_hicon", "High Contrast", "B&W"),
-    EffectDef("blur_gaussian", "Gaussian", "BLUR"),
-    EffectDef("blur_motion", "Motion", "BLUR"),
-    EffectDef("blur_radial", "Radial", "BLUR"),
-    EffectDef("vignette_fx", "Vignette", "COLORS"),
-    EffectDef("warmify", "Warmify", "COLORS"),
-    EffectDef("vibrance", "Vibrance", "COLORS"),
-    EffectDef("cinematic1", "Teal & Orange", "COLORS"),
-    EffectDef("film2", "Vintage Fade", "COLORS"),
-)
-
-fun effectsFor(category: String): List<String> =
-    EFFECTS.filter { it.category == category }.map { it.id }.distinct()
-
-fun effectLabel(id: String): String = EFFECTS.firstOrNull { it.id == id }?.label ?: id
+@Composable
+private fun CompactEffectSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    valueText: String,
+    onChange: (Float) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = PicxelColors.TextSecondary, fontSize = 11.sp)
+            Text(valueText, color = PicxelColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        }
+        Slider(
+            value = value,
+            valueRange = range,
+            onValueChange = onChange,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = PicxelColors.Accent,
+                inactiveTrackColor = PicxelColors.Divider,
+            ),
+            modifier = Modifier.height(28.dp),
+        )
+    }
+}
