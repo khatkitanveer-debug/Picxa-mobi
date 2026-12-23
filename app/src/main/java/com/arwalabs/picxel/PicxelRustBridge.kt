@@ -1,6 +1,7 @@
 package com.arwalabs.picxel
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import java.nio.ByteBuffer
 
@@ -71,11 +72,41 @@ object PicxelRustBridge {
     // ---------------------------------------------------------- conversions
 
     /**
+     * Guarantee a plain software ARGB_8888 bitmap before any Rust JNI call or
+     * Canvas composition:
+     *  - null / recycled inputs fail fast with a clear message (never a
+     *    cryptic native crash);
+     *  - HARDWARE / non-ARGB_8888 configs are copied through a software
+     *    canvas so `copyPixelsToBuffer` and Rust pixel reads always succeed.
+     */
+    fun ensureSoftwareArgb8888(src: Bitmap?, ensureMutable: Boolean = false): Bitmap {
+        requireNotNull(src) { "bitmap is null" }
+        check(!src.isRecycled) { "bitmap was already recycled" }
+        val cfg = src.config
+        val needsCopy = cfg == null || cfg == Bitmap.Config.HARDWARE ||
+            cfg != Bitmap.Config.ARGB_8888 || (ensureMutable && !src.isMutable)
+        if (!needsCopy) return src
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(src, 0f, 0f, null)
+        return out
+    }
+
+    /**
      * Straight-alpha RGBA bytes -> Bitmap. When the content has transparency
      * the bytes are premultiplied first because Android bitmaps store
      * premultiplied ARGB_8888; PNG export then un-premultiplies correctly.
+     *
+     * Buffer sizes are validated eagerly: a native error (empty result)
+     * surfaces as a clear IllegalArgumentException instead of an opaque
+     * BufferUnderflowException deep inside the framework.
      */
     fun rgbaBytesToBitmap(bytes: ByteArray, width: Int, height: Int, hasAlpha: Boolean = false): Bitmap {
+        require(width > 0 && height > 0) { "invalid bitmap dimensions ${width}x${height}" }
+        val need = width.toLong() * height.toLong() * 4L
+        require(bytes.size.toLong() >= need) {
+            "pixel buffer too small: ${bytes.size} bytes for ${width}x${height} (need $need) — " +
+                "the native core returned an error"
+        }
         val data = if (hasAlpha) premultiply(bytes) else bytes
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bmp.copyPixelsFromBuffer(ByteBuffer.wrap(data))
@@ -153,14 +184,16 @@ object PicxelRustBridge {
  * without needing the bridge receiver in scope.
  */
 fun Bitmap.toRgbaBytes(): ByteArray {
-    val size = width * height * 4
+    val safe = PicxelRustBridge.ensureSoftwareArgb8888(this)
+    val size = safe.width * safe.height * 4
+    require(size > 0) { "bitmap has zero pixels (${safe.width}x${safe.height})" }
     val buffer = ByteBuffer.allocate(size)
-    copyPixelsToBuffer(buffer)
+    safe.copyPixelsToBuffer(buffer)
     val bytes = buffer.array()
     // Bitmap.hasAlpha() is a method, not a synthetic property: Kotlin only
     // synthesizes property accessors for get*/is* prefixes, so a bare
     // `hasAlpha` is a compile error ("Function invocation 'hasAlpha()' expected").
-    if (!hasAlpha() || !isPremultiplied) return bytes
+    if (!safe.hasAlpha() || !safe.isPremultiplied) return bytes
     var i = 0
     while (i < size) {
         val a = bytes[i + 3].toInt() and 0xFF

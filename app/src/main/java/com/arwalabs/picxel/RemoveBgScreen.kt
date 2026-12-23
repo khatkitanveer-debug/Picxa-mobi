@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -32,8 +33,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,6 +93,7 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
     val showSaveDialog = remember { mutableStateOf(false) }
     val savedMsg = remember { mutableStateOf("") }
     val exportBusy = remember { mutableStateOf(false) }
+    val download = remember { ModelDownloadController() }
 
     val brushMode = remember { mutableStateOf("erase") } // erase | restore
     val brushSize = remember { mutableFloatStateOf(0.06f) }
@@ -206,16 +209,21 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
         val src = source.value ?: return
         running.value = true
         error.value = null
+        status.value = "Preparing…"
         scope.launch {
             try {
                 val result = engine.removeBackground(src, model.value, refine = true) { p ->
                     progress.value = p.toFloat()
+                    status.value = if (p < 70) "Cutting out the subject…" else "Refining edges…"
                 }
                 cutout.value = result
+            } catch (e: CancellationException) {
+                // cancelled by the user / caller — not an error
             } catch (e: Exception) {
-                error.value = e.message ?: "removal failed"
+                error.value = e.message ?: "Removal failed — try again"
             } finally {
                 running.value = false
+                status.value = ""
             }
         }
     }
@@ -246,16 +254,28 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
         Column(Modifier.fillMaxSize()) {
             // top bar
             Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = PicxelColors.TextPrimary)
-                }
-                Text("Remove Background", color = PicxelColors.TextPrimary, style = androidx.compose.material3.MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                IconButton(onClick = { showSaveDialog.value = true }, enabled = cutout.value != null) {
-                    Icon(Icons.Filled.Download, contentDescription = "Save PNG", tint = PicxelColors.Ok)
-                }
+                GlassIconButton(
+                    icon = Icons.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    onClick = onBack,
+                )
+                Text(
+                    "Remove Background",
+                    color = PicxelColors.TextPrimary,
+                    style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                GlassIconButton(
+                    icon = Icons.Filled.Download,
+                    contentDescription = "Save PNG",
+                    onClick = { showSaveDialog.value = true },
+                    enabled = cutout.value != null,
+                    tint = PicxelColors.Ok,
+                )
             }
 
             // canvas
@@ -300,8 +320,15 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                 }
             }
 
-            // bottom controls
-            Column(Modifier.fillMaxWidth().background(PicxelColors.Panel).navigationBarsPadding().padding(12.dp)) {
+            // bottom controls: matte Picsart-style sheet with rounded top corners
+            Surface(
+                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                color = SheetColor,
+                border = BorderStroke(1.dp, GlassBorderColor),
+                shadowElevation = 12.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp)) {
                 // model chips
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(AiModels.BG_FAST, AiModels.BG_ULTRA).forEach { m ->
@@ -416,18 +443,32 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                     FilterChip(selected = shadow.value, onClick = { shadow.value = !shadow.value }, label = { Text("Drop shadow", fontSize = 11.sp) })
                     Spacer(Modifier.weight(1f))
                     if (cutout.value == null) {
-                        ActionButton(if (manager.isDownloaded(model.value)) "Remove background" else "Download & remove", enabled = !running.value) {
-                            runRemoval()
+                        ActionButton(
+                            if (manager.isDownloaded(model.value)) {
+                                "Remove background"
+                            } else {
+                                "Download model (${model.value.sizeBytes / 1_000_000} MB) & remove"
+                            },
+                            enabled = !running.value,
+                        ) {
+                            if (manager.isDownloaded(model.value)) {
+                                runRemoval()
+                            } else {
+                                download.start(model.value, scope, manager) { runRemoval() }
+                            }
                         }
                     } else {
-                        ActionButton("Re-run") {
+                        ActionButton("Re-run", enabled = !running.value) {
                             runRemoval()
                         }
                     }
                 }
+                }
             }
         }
     }
+
+    ModelDownloadSheet(download)
 
     if (showSaveDialog.value) {
         AlertDialog(

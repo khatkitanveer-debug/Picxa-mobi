@@ -6,6 +6,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -79,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import kotlin.math.hypot
 import kotlin.math.min
 
 // ---------------------------------------------------------------------------
@@ -97,6 +100,36 @@ class EditorCanvasState {
     }
 }
 
+/**
+ * External crop-mode transform: smooth pinch zoom (1x..6x) plus pan, fully
+ * clamped so the photo can never fly off-screen or leave empty gaps inside
+ * the crop rect. Owned by the crop tool, applied by the canvas geometry.
+ */
+class CropTransformState {
+    var scale by mutableFloatStateOf(1f)
+    var offsetX by mutableFloatStateOf(0f)
+    var offsetY by mutableFloatStateOf(0f)
+
+    fun reset() {
+        scale = 1f
+        offsetX = 0f
+        offsetY = 0f
+    }
+
+    /** Keep the image over the viewport: no gaps at any zoom level. */
+    fun clamp(canvasW: Float, canvasH: Float, dw: Float, dh: Float) {
+        if (scale <= 1.001f) {
+            offsetX = 0f
+            offsetY = 0f
+            return
+        }
+        val maxX = ((dw - canvasW) / 2f).coerceAtLeast(0f)
+        val maxY = ((dh - canvasH) / 2f).coerceAtLeast(0f)
+        offsetX = offsetX.coerceIn(-maxX, maxX)
+        offsetY = offsetY.coerceIn(-maxY, maxY)
+    }
+}
+
 @Composable
 fun EditorCanvas(
     bitmap: Bitmap?,
@@ -109,79 +142,164 @@ fun EditorCanvas(
     onDrag: ((nx: Float, ny: Float) -> Unit)? = null,
     onDragEnd: (() -> Unit)? = null,
     overlay: (DrawScope.(toScreen: (Float, Float) -> Offset, toImage: (Float, Float) -> Offset) -> Unit)? = null,
+    // Crop-mode extras: when a crop transform + grab callbacks are provided,
+    // the canvas runs a unified gesture loop — pinch zoom (1x..6x) + pan
+    // anywhere on the photo, while handle hits are handed to the tool via
+    // [onGrabDrag] so zooming never fights the crop frame.
+    cropTransform: CropTransformState? = null,
+    onGrabTest: ((screenX: Float, screenY: Float) -> Boolean)? = null,
+    onGrabDrag: ((screenX: Float, screenY: Float) -> Unit)? = null,
+    onGrabEnd: (() -> Unit)? = null,
+    onViewportChanged: ((Int, Int) -> Unit)? = null,
 ) {
     var canvasW by remember { mutableIntStateOf(1) }
     var canvasH by remember { mutableIntStateOf(1) }
 
+    val cropActive = cropTransform != null && onGrabTest != null && onGrabDrag != null
+
     fun geometry(bitmap: Bitmap): FloatArray {
-        val s = min(canvasW.toFloat() / bitmap.width, canvasH.toFloat() / bitmap.height) * state.scale
+        val t = cropTransform
+        val zoom = t?.scale ?: state.scale
+        val panX = t?.offsetX ?: state.offsetX
+        val panY = t?.offsetY ?: state.offsetY
+        val s = min(canvasW.toFloat() / bitmap.width, canvasH.toFloat() / bitmap.height) * zoom
         val dw = bitmap.width * s
         val dh = bitmap.height * s
-        val ox = (canvasW - dw) / 2f + state.offsetX
-        val oy = (canvasH - dh) / 2f + state.offsetY
+        val ox = (canvasW - dw) / 2f + panX
+        val oy = (canvasH - dh) / 2f + panY
         return floatArrayOf(ox, oy, dw, dh)
     }
 
     val base = modifier
         .fillMaxSize()
-        .onSizeChanged { canvasW = it.width; canvasH = it.height }
+        .onSizeChanged {
+            canvasW = it.width; canvasH = it.height
+            onViewportChanged?.invoke(it.width, it.height)
+        }
 
-    val withZoom = if (allowPanZoom && onTap == null && onDragStart == null) {
-        base.pointerInput(bitmap) {
-            detectTransformGestures { _, pan, zoom, _ ->
-                state.scale = (state.scale * zoom).coerceIn(1f, 8f)
-                state.offsetX += pan.x
-                state.offsetY += pan.y
+    var chained = base
+    if (cropActive) {
+        chained = chained.pointerInput(bitmap, cropTransform) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val grabbed = onGrabTest?.invoke(down.position.x, down.position.y) == true
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+                        if (grabbed) {
+                            // one of the crop handles / edges owns this gesture
+                            val p = pressed.first().position
+                            onGrabDrag?.invoke(p.x, p.y)
+                        } else {
+                            val b = bitmap
+                            val t = cropTransform
+                            if (b != null && t != null) {
+                                var panX = 0f
+                                var panY = 0f
+                                pressed.forEach {
+                                    panX += it.position.x - it.previousPosition.x
+                                    panY += it.position.y - it.previousPosition.y
+                                }
+                                panX /= pressed.size
+                                panY /= pressed.size
+                                var zoom = 1f
+                                if (pressed.size >= 2) {
+                                    val a = pressed[0]
+                                    val c = pressed[1]
+                                    val d0 = hypot(
+                                        a.previousPosition.x - c.previousPosition.x,
+                                        a.previousPosition.y - c.previousPosition.y,
+                                    )
+                                    val d1 = hypot(
+                                        a.position.x - c.position.x,
+                                        a.position.y - c.position.y,
+                                    )
+                                    if (d0 > 1f) zoom = (d1 / d0).coerceIn(0.9f, 1.1f)
+                                }
+                                var cx = 0f
+                                var cy = 0f
+                                pressed.forEach { cx += it.position.x; cy += it.position.y }
+                                cx /= pressed.size
+                                cy /= pressed.size
+                                if (zoom != 1f || panX != 0f || panY != 0f) {
+                                    val fit = min(canvasW.toFloat() / b.width, canvasH.toFloat() / b.height)
+                                    val oldScale = t.scale
+                                    val newScale = (oldScale * zoom).coerceIn(1f, 6f)
+                                    val ratio = if (oldScale > 0f) newScale / oldScale else 1f
+                                    val s = fit * oldScale
+                                    val ox = (canvasW - b.width * s) / 2f + t.offsetX
+                                    val oy = (canvasH - b.height * s) / 2f + t.offsetY
+                                    // zoom anchored at the gesture centre so the
+                                    // content under the fingers stays put
+                                    t.scale = newScale
+                                    t.offsetX = cx - (cx - ox) * ratio - (canvasW - b.width * fit * newScale) / 2f + panX
+                                    t.offsetY = cy - (cy - oy) * ratio - (canvasH - b.height * fit * newScale) / 2f + panY
+                                    t.clamp(
+                                        canvasW.toFloat(), canvasH.toFloat(),
+                                        b.width * fit * newScale, b.height * fit * newScale,
+                                    )
+                                }
+                            }
+                        }
+                        event.changes.forEach { it.consume() }
+                    }
+                } finally {
+                    if (grabbed) onGrabEnd?.invoke()
+                }
             }
         }
     } else {
-        base
-    }
-
-    val withTap = if (onTap != null) {
-        withZoom.pointerInput(bitmap, onTap) {
-            detectTapGestures { pos ->
-                bitmap ?: return@detectTapGestures
-                val g = geometry(bitmap)
-                onTap(
-                    ((pos.x - g[0]) / g[2]).coerceIn(0f, 1f),
-                    ((pos.y - g[1]) / g[3]).coerceIn(0f, 1f),
+        if (allowPanZoom && onTap == null && onDragStart == null) {
+            chained = chained.pointerInput(bitmap) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    state.scale = (state.scale * zoom).coerceIn(1f, 8f)
+                    state.offsetX += pan.x
+                    state.offsetY += pan.y
+                }
+            }
+        }
+        if (onTap != null) {
+            chained = chained.pointerInput(bitmap, onTap) {
+                detectTapGestures { pos ->
+                    bitmap ?: return@detectTapGestures
+                    val g = geometry(bitmap)
+                    onTap(
+                        ((pos.x - g[0]) / g[2]).coerceIn(0f, 1f),
+                        ((pos.y - g[1]) / g[3]).coerceIn(0f, 1f),
+                    )
+                }
+            }
+        }
+        if (onDragStart != null && onDrag != null) {
+            chained = chained.pointerInput(bitmap, onDragStart, onDrag) {
+                detectDragGestures(
+                    onDragStart = { pos ->
+                        bitmap ?: return@detectDragGestures
+                        val g = geometry(bitmap)
+                        onDragStart(
+                            ((pos.x - g[0]) / g[2]).coerceIn(0f, 1f),
+                            ((pos.y - g[1]) / g[3]).coerceIn(0f, 1f),
+                        )
+                    },
+                    onDrag = { change, _ ->
+                        bitmap ?: return@detectDragGestures
+                        val pos = change.position
+                        val g = geometry(bitmap)
+                        onDrag(
+                            ((pos.x - g[0]) / g[2]).coerceIn(0f, 1f),
+                            ((pos.y - g[1]) / g[3]).coerceIn(0f, 1f),
+                        )
+                    },
+                    onDragEnd = { onDragEnd?.invoke() },
                 )
             }
         }
-    } else {
-        withZoom
     }
 
-    val withDrag = if (onDragStart != null && onDrag != null) {
-        withTap.pointerInput(bitmap, onDragStart, onDrag) {
-            detectDragGestures(
-                onDragStart = { pos ->
-                    bitmap ?: return@detectDragGestures
-                    val g = geometry(bitmap)
-                    onDragStart(
-                        ((pos.x - g[0]) / g[2]).coerceIn(0f, 1f),
-                        ((pos.y - g[1]) / g[3]).coerceIn(0f, 1f),
-                    )
-                },
-                onDrag = { change, _ ->
-                    bitmap ?: return@detectDragGestures
-                    val pos = change.position
-                    val g = geometry(bitmap)
-                    onDrag(
-                        ((pos.x - g[0]) / g[2]).coerceIn(0f, 1f),
-                        ((pos.y - g[1]) / g[3]).coerceIn(0f, 1f),
-                    )
-                },
-                onDragEnd = { onDragEnd?.invoke() },
-            )
-        }
-    } else {
-        withTap
-    }
-
-    Canvas(modifier = withDrag) {
-        if (bitmap == null) return@Canvas
+    Canvas(modifier = chained) {
+        if (bitmap == null || bitmap.isRecycled) return@Canvas
         val g = geometry(bitmap)
         if (checkerboard) {
             val cell = 24f
@@ -271,6 +389,13 @@ class ToolBridge {
     val onDrag = mutableStateOf<((Float, Float) -> Unit)?>(null)
     val onDragEnd = mutableStateOf<(() -> Unit)?>(null)
     val overlay = mutableStateOf<OverlayPainter?>(null)
+    /** Live canvas viewport size in px (screen-space hit testing for crop). */
+    val canvasSize = mutableStateOf(IntSize.Zero)
+    /** Active crop-mode transform (null unless the crop tool is active). */
+    val cropTransform = mutableStateOf<CropTransformState?>(null)
+    val onGrabTest = mutableStateOf<((Float, Float) -> Boolean)?>(null)
+    val onGrabDrag = mutableStateOf<((Float, Float) -> Unit)?>(null)
+    val onGrabEnd = mutableStateOf<(() -> Unit)?>(null)
 
     fun clear() {
         onTap.value = null
@@ -278,6 +403,10 @@ class ToolBridge {
         onDrag.value = null
         onDragEnd.value = null
         overlay.value = null
+        cropTransform.value = null
+        onGrabTest.value = null
+        onGrabDrag.value = null
+        onGrabEnd.value = null
     }
 }
 
@@ -290,6 +419,7 @@ class ToolBridge {
 // #121212 canvas, with a 10% white hairline border (iOS dark frosted look).
 val GlassSurfaceColor = Color(0xCC242424)      // raised glass @ 80% alpha
 val GlassSurfaceColorDeep = Color(0xD91E1E1E)  // deep glass @ 85% alpha
+val SheetColor = Color(0xF21C1C1E)             // matte Picsart-style sheet @ 95%
 val GlassBorderColor = Color(0x1AFFFFFF)       // hairline border
 val GlassActiveTint = Color(0x33E5397E)        // accent wash for active pills
 val GlassActiveBorder = Color(0x80E5397E)      // glowing accent border
@@ -455,12 +585,17 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                 EditorCanvas(
                     bitmap = vm.preview.value,
                     state = canvasState,
-                    checkerboard = vm.proxy.value?.hasAlpha() == true,
+                    checkerboard = vm.proxy.value?.let { !it.isRecycled && it.hasAlpha() } == true,
                     onTap = bridge.onTap.value,
                     onDragStart = bridge.onDragStart.value,
                     onDrag = bridge.onDrag.value,
                     onDragEnd = bridge.onDragEnd.value,
                     overlay = bridge.overlay.value,
+                    cropTransform = bridge.cropTransform.value,
+                    onGrabTest = bridge.onGrabTest.value,
+                    onGrabDrag = bridge.onGrabDrag.value,
+                    onGrabEnd = bridge.onGrabEnd.value,
+                    onViewportChanged = { w, h -> bridge.canvasSize.value = IntSize(w, h) },
                 )
                 if (vm.busy.value) {
                     Box(Modifier.fillMaxSize().zIndex(2f), contentAlignment = Alignment.Center) {
@@ -697,6 +832,10 @@ fun RetouchPanel(vm: EditorViewModel, bridge: ToolBridge) {
 @Composable
 fun QuickRemoveBgPanel(vm: EditorViewModel) {
     val model = remember { mutableStateOf("bg_fast") }
+    val manager = remember { AiModelManager(AppContext.get()) }
+    val scope = rememberCoroutineScope()
+    val download = remember { ModelDownloadController() }
+
     Column(Modifier.padding(12.dp)) {
         ChipRow(
             options = listOf("bg_fast", "bg_ultra"),
@@ -710,10 +849,29 @@ fun QuickRemoveBgPanel(vm: EditorViewModel) {
             fontSize = 11.sp,
         )
         Spacer(Modifier.height(8.dp))
-        ActionButton("Remove background") {
-            vm.commit(EditOp.AiRemoveBg(model.value))
+        val current = AiModels.byId(model.value)
+        val ready = manager.isDownloaded(current)
+        ActionButton(
+            if (ready) "Remove background" else "Download model (${current.sizeBytes / 1_000_000} MB)",
+        ) {
+            if (manager.isDownloaded(current)) {
+                vm.commit(EditOp.AiRemoveBg(model.value))
+            } else {
+                download.start(current, scope, manager) {
+                    vm.commit(EditOp.AiRemoveBg(model.value))
+                }
+            }
+        }
+        if (!ready) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "The model downloads once (~${current.sizeBytes / 1_000_000} MB), then removal works fully offline.",
+                color = PicxelColors.TextSecondary,
+                fontSize = 10.sp,
+            )
         }
     }
+    ModelDownloadSheet(download)
 }
 
 /** Sticker tray: resource name paired with its drawable for visual previews. */
@@ -781,6 +939,9 @@ fun StickerPanel(vm: EditorViewModel) {
 fun CutoutPanel(vm: EditorViewModel, bridge: ToolBridge) {
     // manual lasso cutout: drag to draw the polygon, close it by Apply
     val lasso = remember { mutableStateOf(listOf<List<Float>>()) }
+    val manager = remember { AiModelManager(AppContext.get()) }
+    val scope = rememberCoroutineScope()
+    val download = remember { ModelDownloadController() }
 
     LaunchedEffect(Unit) {
         bridge.onDragStart.value = { nx, ny ->
@@ -817,14 +978,20 @@ fun CutoutPanel(vm: EditorViewModel, bridge: ToolBridge) {
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionButton("Auto cutout (AI)") {
-                vm.commit(EditOp.AiRemoveBg("bg_fast"))
+                if (manager.isDownloaded(AiModels.BG_FAST)) {
+                    vm.commit(EditOp.AiRemoveBg("bg_fast"))
+                } else {
+                    download.start(AiModels.BG_FAST, scope, manager) {
+                        vm.commit(EditOp.AiRemoveBg("bg_fast"))
+                    }
+                }
             }
             ActionButton("Apply lasso cutout", enabled = lasso.value.size >= 3) {
                 vm.commit(EditOp.FreeCrop(lasso.value))
                 lasso.value = emptyList()
             }
         }
-        if (vm.proxy.value?.hasAlpha() == true) {
+        if (vm.proxy.value?.let { !it.isRecycled && it.hasAlpha() } == true) {
             Spacer(Modifier.height(6.dp))
             Text(
                 "Image has transparency — export as PNG to keep it.",
@@ -833,4 +1000,5 @@ fun CutoutPanel(vm: EditorViewModel, bridge: ToolBridge) {
             )
         }
     }
+    ModelDownloadSheet(download)
 }

@@ -1,6 +1,7 @@
 package com.arwalabs.picxel
 
 import android.graphics.Bitmap
+import android.util.Log
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -48,6 +50,11 @@ import kotlinx.coroutines.withContext
  * (each thumbnail is rendered through the same Rust engine on a small proxy
  * of the photo) + strength / fade / blend sliders. Tapping an effect previews
  * it live; Apply commits it to the edit graph.
+ *
+ * Crash-safety contract: every native call is wrapped, thumbnails render
+ * sequentially (bounded) on Dispatchers.Default from a tiny ~140px seed, and
+ * quick tab switches cancel cleanly through isActive checks — a failure can
+ * never bubble out of a LaunchedEffect and kill the process.
  */
 @Composable
 fun EffectsPanel(vm: EditorViewModel) {
@@ -63,38 +70,65 @@ fun EffectsPanel(vm: EditorViewModel) {
     val thumbs = remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
     val thumbSeed = remember { mutableStateOf<Bitmap?>(null) }
 
-    // build a 96px seed thumbnail from the proxy
+    // Build a ~140px seed thumbnail from the proxy. Fully guarded: any
+    // failure (recycled proxy after undo, OOM on a low-RAM device, native
+    // error) falls back to a framework downscale or leaves placeholders.
     LaunchedEffect(vm.preview.value) {
         val p = vm.proxy.value ?: return@LaunchedEffect
+        if (p.isRecycled || p.width <= 0 || p.height <= 0) return@LaunchedEffect
         val long = maxOf(p.width, p.height)
-        val s = 96f / long
+        val s = 140f / long
         val w = (p.width * s).toInt().coerceAtLeast(1)
         val h = (p.height * s).toInt().coerceAtLeast(1)
-        thumbSeed.value = withContext(Dispatchers.Default) {
-            PicxelRustBridge.rgbaBytesToBitmap(
-                PicxelRustBridge.resizeImage(p.toRgbaBytes(), p.width, p.height, w, h),
-                w, h,
-            )
-        }
-    }
-
-    // render thumbnails for the current category
-    LaunchedEffect(category.value, thumbSeed.value) {
-        val seed = thumbSeed.value ?: return@LaunchedEffect
-        val ids = effectsFor(category.value)
-        thumbs.value = withContext(Dispatchers.Default) {
-            val out = mutableMapOf<String, Bitmap>()
-            val bytes = seed.toRgbaBytes()
-            for (id in ids) {
+        val seed = withContext(Dispatchers.Default) {
+            try {
+                PicxelRustBridge.rgbaBytesToBitmap(
+                    PicxelRustBridge.resizeImage(p.toRgbaBytes(), p.width, p.height, w, h),
+                    w, h,
+                )
+            } catch (t: Throwable) {
+                Log.w("PicxelEffects", "seed resize failed; using framework downscale", t)
                 try {
-                    val applied = PicxelRustBridge.applyEffect(bytes, seed.width, seed.height, id, 85, 0, 0, 20f)
-                    out[id] = PicxelRustBridge.rgbaBytesToBitmap(applied, seed.width, seed.height)
+                    Bitmap.createScaledBitmap(p, w, h, true)
                 } catch (_: Throwable) {
-                    out[id] = seed
+                    null
                 }
             }
-            out.toMap()
         }
+        if (isActive) thumbSeed.value = seed
+    }
+
+    // Render thumbnails for the current category: sequential and bounded on
+    // Dispatchers.Default, one small effect at a time, each in its own
+    // try/catch with an isActive bail-out for quick tab switches.
+    LaunchedEffect(category.value, thumbSeed.value) {
+        val seed = thumbSeed.value ?: return@LaunchedEffect
+        if (seed.isRecycled) return@LaunchedEffect
+        val ids = effectsFor(category.value)
+        val out = withContext(Dispatchers.Default) {
+            val map = mutableMapOf<String, Bitmap>()
+            val bytes = try {
+                seed.toRgbaBytes()
+            } catch (t: Throwable) {
+                Log.w("PicxelEffects", "seed pixel read failed", t)
+                null
+            }
+            if (bytes != null && bytes.size == seed.width * seed.height * 4) {
+                for (id in ids) {
+                    if (!isActive) break
+                    map[id] = try {
+                        val applied = PicxelRustBridge.applyEffect(
+                            bytes, seed.width, seed.height, id, 85, 0, 0, 20f,
+                        )
+                        PicxelRustBridge.rgbaBytesToBitmap(applied, seed.width, seed.height)
+                    } catch (_: Throwable) {
+                        seed // graceful placeholder: show the un-filtered seed
+                    }
+                }
+            }
+            map.toMap()
+        }
+        if (isActive) thumbs.value = out
     }
 
     // live preview the selected effect on the real proxy

@@ -242,6 +242,21 @@ class EditorViewModel : ViewModel() {
         recompose()
     }
 
+    /**
+     * Retire a preview bitmap slightly later instead of recycling it the
+     * instant a new one lands: the UI thread may still be mid-draw on the old
+     * bitmap, and an early recycle makes Canvas throw "trying to use a
+     * recycled bitmap" (a hard crash while switching tabs quickly).
+     */
+    private val recycleHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun recycleSoon(bmp: Bitmap?) {
+        if (bmp == null || bmp.isRecycled) return
+        recycleHandler.postDelayed({
+            runCatching { bmp.recycle() }
+        }, 350)
+    }
+
     private data class Snap(val bitmap: Bitmap, val opsSize: Int, val overlays: List<OverlayItem>)
     private val undoStack = ArrayDeque<Snap>()
     private val redoStack = ArrayDeque<Snap>()
@@ -361,7 +376,11 @@ class EditorViewModel : ViewModel() {
                 refreshFlags()
                 recompose()
             } catch (e: Exception) {
-                statusText.value = "Error: ${e.message}"
+                Log.e(TAG, "op failed: ${op.label()}", e)
+                statusText.value = "Error: ${e.message ?: e.javaClass.simpleName}"
+            } catch (e: OutOfMemoryError) {
+                Log.e(TAG, "op out of memory: ${op.label()}", e)
+                statusText.value = "Not enough memory for this operation — try a smaller photo"
             } finally {
                 busy.value = false
             }
@@ -618,19 +637,30 @@ class EditorViewModel : ViewModel() {
 
     fun recompose() {
         val p = proxy.value ?: return
+        if (p.isRecycled) return
         recomposeJob?.cancel()
         recomposeJob = viewModelScope.launch(Dispatchers.Default) {
-            var out = p.copy(Bitmap.Config.ARGB_8888, true)
-            val pop = previewOp.value
-            if (pop != null) {
-                val adjusted = applyOp(out, pop)
-                if (adjusted !== out) out.recycle()
-                out = adjusted
+            try {
+                var out = p.copy(Bitmap.Config.ARGB_8888, true)
+                val pop = previewOp.value
+                if (pop != null) {
+                    val adjusted = try {
+                        applyOp(out, pop)
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "live preview failed for ${pop.label()}", t)
+                        statusText.value = "Preview unavailable — ${t.message ?: t.javaClass.simpleName}"
+                        out // fall back to the un-edited copy, never crash
+                    }
+                    if (adjusted !== out) out.recycle()
+                    out = adjusted
+                }
+                drawOverlays(Canvas(out), overlays, out.width, out.height)
+                val old = preview.value
+                preview.value = out
+                recycleSoon(old)
+            } catch (t: Throwable) {
+                Log.e(TAG, "recompose failed", t)
             }
-            drawOverlays(Canvas(out), overlays, out.width, out.height)
-            val old = preview.value
-            preview.value = out
-            old?.recycle()
         }
     }
 

@@ -3,6 +3,14 @@ package com.arwalabs.picxel
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +19,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,10 +54,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -59,6 +69,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -67,11 +79,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
@@ -151,7 +164,15 @@ class MaskPainter {
 fun ToolsPanel(vm: EditorViewModel, activeTool: MutableState<String?>, bridge: ToolBridge) {
     val tool = activeTool.value
     if (tool == null) {
-        ToolGrid(onSelect = { activeTool.value = it })
+        // Picsart-style sheet slides up from the bottom bar on every open
+        val appear = remember { MutableTransitionState(false).apply { targetState = true } }
+        AnimatedVisibility(
+            visibleState = appear,
+            enter = slideInVertically(tween(260)) { it / 3 } + fadeIn(tween(220)),
+            exit = slideOutVertically(tween(180)) { it / 3 } + fadeOut(tween(140)),
+        ) {
+            ToolGrid(onSelect = { activeTool.value = it })
+        }
     } else {
         Column(
             Modifier
@@ -208,24 +229,48 @@ fun ToolsPanel(vm: EditorViewModel, activeTool: MutableState<String?>, bridge: T
 
 @Composable
 private fun ToolGrid(onSelect: (String) -> Unit) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(4),
-        modifier = Modifier.fillMaxWidth().height(186.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    // Picsart-style floating sheet: matte #1C1C1E panel with rounded top
+    // corners anchored right above the Tools tab, left-aligned 4-column grid
+    // of crisp white 25dp icons with balanced 12sp labels.
+    Surface(
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+        color = SheetColor,
+        border = BorderStroke(1.dp, GlassBorderColor),
+        shadowElevation = 12.dp,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        items(TOOLS) { tool ->
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .background(PicxelColors.PanelRaised, RoundedCornerShape(14.dp))
-                    .border(1.dp, GlassBorderColor, RoundedCornerShape(14.dp))
-                    .clickable { onSelect(tool.id) }
-                    .padding(vertical = 12.dp, horizontal = 2.dp),
-            ) {
-                Icon(tool.icon, contentDescription = tool.name, tint = PicxelColors.TextPrimary, modifier = Modifier.size(26.dp))
-                Spacer(Modifier.height(6.dp))
-                Text(tool.name, fontSize = 11.sp, color = PicxelColors.TextSecondary, maxLines = 1)
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(4),
+            modifier = Modifier.fillMaxWidth().height(214.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
+        ) {
+            items(TOOLS) { tool ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(PicxelColors.PanelRaised, RoundedCornerShape(16.dp))
+                        .border(1.dp, GlassBorderColor, RoundedCornerShape(16.dp))
+                        .clickable { onSelect(tool.id) }
+                        .padding(vertical = 13.dp, horizontal = 2.dp),
+                ) {
+                    Icon(
+                        tool.icon,
+                        contentDescription = tool.name,
+                        tint = PicxelColors.TextPrimary,
+                        modifier = Modifier.size(25.dp),
+                    )
+                    Spacer(Modifier.height(7.dp))
+                    Text(
+                        tool.name,
+                        fontSize = 12.sp,
+                        color = PicxelColors.TextPrimary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -235,95 +280,270 @@ private fun ToolGrid(onSelect: (String) -> Unit) {
 // Individual tools
 // ---------------------------------------------------------------------------
 
-/** Crop: draggable rectangle with aspect presets. */
+private enum class CropHandle { TL, TR, BR, BL, TOP, BOTTOM, LEFT, RIGHT }
+
+/**
+ * Crop: smooth pinch zoom (1x..6x) + pan, draggable 4 corner and 4 edge
+ * handles (34dp targets), aspect-ratio locks and an exact viewport-to-image
+ * crop on Apply — the frame lives in image space so what you frame is what
+ * you get at any zoom level.
+ */
 @Composable
 private fun CropToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
     val rect = remember { mutableStateOf(floatArrayOf(0.08f, 0.08f, 0.84f, 0.84f)) } // x,y,w,h
     val aspect = remember { mutableStateOf("free") }
-    var dragMode by remember { mutableStateOf("move") }
+    val transform = remember { CropTransformState() }
+    val handle = remember { mutableStateOf<CropHandle?>(null) }
+    val hitRadius = with(LocalDensity.current) { 34.dp.toPx() }
+    val minSide = 0.08f
+
+    fun targetRatio(a: String): Float = when (a) {
+        "1:1" -> 1f
+        "4:5" -> 4f / 5f
+        "9:16" -> 9f / 16f
+        "16:9" -> 16f / 9f
+        else -> 0f
+    }
 
     fun applyAspect(a: String) {
         aspect.value = a
         if (a == "free") return
         val bmp = vm.proxy.value ?: return
+        if (bmp.isRecycled) return
         val imgAspect = bmp.width.toFloat() / bmp.height
-        val target = when (a) {
-            "1:1" -> 1f
-            "4:5" -> 4f / 5f
-            "9:16" -> 9f / 16f
-            "16:9" -> 16f / 9f
-            "A4" -> 210f / 297f
-            else -> return
-        }
+        val target = targetRatio(a)
         val r = rect.value
-        var w = r[2]
+        val cx = r[0] + r[2] / 2f
+        val cy = r[1] + r[3] / 2f
+        var w = r[2].coerceAtLeast(0.3f)
         var h = w * imgAspect / target
-        if (h > 0.95f) {
-            h = 0.95f
+        if (h > 0.92f) {
+            h = 0.92f
             w = h * target / imgAspect
         }
-        rect.value = floatArrayOf(r[0], r[1], w, h)
+        if (w > 0.92f) {
+            w = 0.92f
+            h = w * imgAspect / target
+        }
+        val x = (cx - w / 2f).coerceIn(0f, 1f - w)
+        val y = (cy - h / 2f).coerceIn(0f, 1f - h)
+        rect.value = floatArrayOf(x, y, w, h)
+    }
+
+    // screen-space geometry of the (possibly zoomed) photo — the same math the
+    // canvas uses, so handles and the drawn frame always match the photo
+    fun geometry(cw: Float, ch: Float, bmp: Bitmap): FloatArray {
+        val fit = min(cw / bmp.width, ch / bmp.height)
+        val s = fit * transform.scale
+        val dw = bmp.width * s
+        val dh = bmp.height * s
+        val ox = (cw - dw) / 2f + transform.offsetX
+        val oy = (ch - dh) / 2f + transform.offsetY
+        return floatArrayOf(ox, oy, dw, dh)
+    }
+
+    fun handlePoints(r: FloatArray, g: FloatArray, locked: Boolean): List<Pair<CropHandle, Offset>> {
+        val x0 = g[0] + r[0] * g[2]
+        val y0 = g[1] + r[1] * g[3]
+        val x1 = g[0] + (r[0] + r[2]) * g[2]
+        val y1 = g[1] + (r[1] + r[3]) * g[3]
+        val pts = mutableListOf(
+            CropHandle.TL to Offset(x0, y0),
+            CropHandle.TR to Offset(x1, y0),
+            CropHandle.BR to Offset(x1, y1),
+            CropHandle.BL to Offset(x0, y1),
+        )
+        if (!locked) {
+            pts.add(CropHandle.TOP to Offset((x0 + x1) / 2f, y0))
+            pts.add(CropHandle.BOTTOM to Offset((x0 + x1) / 2f, y1))
+            pts.add(CropHandle.LEFT to Offset(x0, (y0 + y1) / 2f))
+            pts.add(CropHandle.RIGHT to Offset(x1, (y0 + y1) / 2f))
+        }
+        return pts
+    }
+
+    fun register() {
+        bridge.cropTransform.value = transform
+        bridge.onGrabEnd.value = null
+        bridge.onGrabTest.value = { sx, sy ->
+            val bmp = vm.proxy.value
+            val vp = bridge.canvasSize.value
+            if (bmp == null || bmp.isRecycled || vp.width == 0 || vp.height == 0) {
+                handle.value = null
+                false
+            } else {
+                val g = geometry(vp.width.toFloat(), vp.height.toFloat(), bmp)
+                val locked = aspect.value != "free"
+                var best: CropHandle? = null
+                var bestD = Float.MAX_VALUE
+                handlePoints(rect.value, g, locked).forEach { (h, p) ->
+                    val dx = p.x - sx
+                    val dy = p.y - sy
+                    val d2 = dx * dx + dy * dy
+                    if (d2 < bestD) {
+                        bestD = d2
+                        best = h
+                    }
+                }
+                val found = best
+                if (found != null && bestD <= hitRadius * hitRadius) {
+                    handle.value = found
+                    true
+                } else {
+                    handle.value = null
+                    false
+                }
+            }
+        }
+        bridge.onGrabDrag.value = { sx, sy ->
+            run {
+                val bmp = vm.proxy.value ?: return@run
+                val vp = bridge.canvasSize.value
+                if (bmp.isRecycled || vp.width == 0 || vp.height == 0) return@run
+                val h = handle.value ?: return@run
+                val g = geometry(vp.width.toFloat(), vp.height.toFloat(), bmp)
+                val nx = ((sx - g[0]) / g[2]).coerceIn(0f, 1f)
+                val ny = ((sy - g[1]) / g[3]).coerceIn(0f, 1f)
+                val imgAspect = bmp.width.toFloat() / bmp.height
+                val target = targetRatio(aspect.value)
+                val locked = target > 0f
+                val r = rect.value
+                val x0 = r[0]
+                val y0 = r[1]
+                val x1 = r[0] + r[2]
+                val y1 = r[1] + r[3]
+                rect.value = when (h) {
+                    CropHandle.TL, CropHandle.TR, CropHandle.BR, CropHandle.BL -> {
+                        // opposite corner stays anchored while this one follows the finger
+                        val ax = if (h == CropHandle.TL || h == CropHandle.BL) x1 else x0
+                        val ay = if (h == CropHandle.TL || h == CropHandle.TR) y1 else y0
+                        val leftOfAnchor = h == CropHandle.TL || h == CropHandle.BL
+                        val aboveAnchor = h == CropHandle.TL || h == CropHandle.TR
+                        val maxW = (if (leftOfAnchor) ax else 1f - ax).coerceAtLeast(minSide)
+                        val maxH = (if (aboveAnchor) ay else 1f - ay).coerceAtLeast(minSide)
+                        var w = abs(nx - ax).coerceIn(minSide, maxW)
+                        var hh = abs(ny - ay).coerceIn(minSide, maxH)
+                        if (locked) {
+                            val k = imgAspect / target // hh = w * k keeps the image-pixel ratio
+                            hh = (w * k).coerceIn(minSide, maxH)
+                            w = (hh / k).coerceIn(minSide, maxW)
+                            hh = (w * k).coerceIn(minSide, maxH)
+                        }
+                        floatArrayOf(
+                            if (leftOfAnchor) ax - w else ax,
+                            if (aboveAnchor) ay - hh else ay,
+                            w,
+                            hh,
+                        )
+                    }
+                    CropHandle.TOP -> {
+                        val ny0 = ny.coerceIn(0f, y1 - minSide)
+                        floatArrayOf(x0, ny0, x1 - x0, y1 - ny0)
+                    }
+                    CropHandle.BOTTOM -> {
+                        val ny1 = ny.coerceIn(y0 + minSide, 1f)
+                        floatArrayOf(x0, y0, x1 - x0, ny1 - y0)
+                    }
+                    CropHandle.LEFT -> {
+                        val nx0 = nx.coerceIn(0f, x1 - minSide)
+                        floatArrayOf(nx0, y0, x1 - nx0, y1 - y0)
+                    }
+                    CropHandle.RIGHT -> {
+                        val nx1 = nx.coerceIn(x0 + minSide, 1f)
+                        floatArrayOf(x0, y0, nx1 - x0, y1 - y0)
+                    }
+                }
+            }
+        }
+        bridge.overlay.value = { _, _ ->
+            val bmp = vm.proxy.value
+            if (bmp != null && !bmp.isRecycled) {
+                val g = geometry(size.width, size.height, bmp)
+                val r = rect.value
+                val x0 = g[0] + r[0] * g[2]
+                val y0 = g[1] + r[1] * g[3]
+                val x1 = g[0] + (r[0] + r[2]) * g[2]
+                val y1 = g[1] + (r[1] + r[3]) * g[3]
+                // dim everything outside the crop rect
+                fun shade(sx: Float, sy: Float, sw: Float, sh: Float) = drawRect(
+                    Color.Black.copy(alpha = 0.45f),
+                    topLeft = Offset(sx, sy),
+                    size = Size(sw, sh),
+                )
+                shade(0f, 0f, size.width, y0.coerceAtLeast(0f))
+                shade(0f, y1, size.width, (size.height - y1).coerceAtLeast(0f))
+                shade(0f, y0, x0.coerceAtLeast(0f), y1 - y0)
+                shade(x1, y0, (size.width - x1).coerceAtLeast(0f), y1 - y0)
+                // rule-of-thirds grid inside the frame
+                val gw = x1 - x0
+                val gh = y1 - y0
+                if (gw > 0f && gh > 0f) {
+                    val gridColor = Color.White.copy(alpha = 0.30f)
+                    for (i in 1..2) {
+                        drawLine(gridColor, Offset(x0 + gw * i / 3f, y0), Offset(x0 + gw * i / 3f, y1), strokeWidth = 1.5f)
+                        drawLine(gridColor, Offset(x0, y0 + gh * i / 3f), Offset(x1, y0 + gh * i / 3f), strokeWidth = 1.5f)
+                    }
+                }
+                // accent frame + Picsart-style white corner brackets
+                drawRect(PicxelColors.Accent, topLeft = Offset(x0, y0), size = Size(x1 - x0, y1 - y0), style = Stroke(3f))
+                val len = 40f
+                listOf(Offset(x0, y0), Offset(x1, y0), Offset(x1, y1), Offset(x0, y1))
+                    .forEachIndexed { i, c ->
+                        val sxDir = if (i == 0 || i == 3) 1f else -1f
+                        val syDir = if (i == 0 || i == 1) 1f else -1f
+                        drawLine(Color.White, c, Offset(c.x + sxDir * len, c.y), strokeWidth = 7f)
+                        drawLine(Color.White, c, Offset(c.x, c.y + syDir * len), strokeWidth = 7f)
+                    }
+                // edge midpoint bars (free ratio only — locked ratios resize via corners)
+                if (aspect.value == "free") {
+                    val barW = 26f
+                    val barH = 7f
+                    val barShape = CornerRadius(barH / 2f)
+                    drawRoundRect(Color.White, topLeft = Offset((x0 + x1) / 2f - barW / 2f, y0 - barH / 2f), size = Size(barW, barH), cornerRadius = barShape)
+                    drawRoundRect(Color.White, topLeft = Offset((x0 + x1) / 2f - barW / 2f, y1 - barH / 2f), size = Size(barW, barH), cornerRadius = barShape)
+                    drawRoundRect(Color.White, topLeft = Offset(x0 - barH / 2f, (y0 + y1) / 2f - barW / 2f), size = Size(barH, barW), cornerRadius = barShape)
+                    drawRoundRect(Color.White, topLeft = Offset(x1 - barH / 2f, (y0 + y1) / 2f - barW / 2f), size = Size(barH, barW), cornerRadius = barShape)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            bridge.cropTransform.value = null
+            bridge.onGrabTest.value = null
+            bridge.onGrabDrag.value = null
+            bridge.onGrabEnd.value = null
+            bridge.overlay.value = null
+            transform.reset()
+            handle.value = null
+        }
     }
 
     LaunchedEffect(Unit) {
-        bridge.onDragStart.value = { nx, ny ->
-            val r = rect.value
-            val corners = listOf(
-                floatArrayOf(r[0], r[1]),
-                floatArrayOf(r[0] + r[2], r[1]),
-                floatArrayOf(r[0] + r[2], r[1] + r[3]),
-                floatArrayOf(r[0], r[1] + r[3]),
-            )
-            val near = corners.any { abs(it[0] - nx) < 0.09f && abs(it[1] - ny) < 0.09f }
-            dragMode = if (near) "resize" else "move"
-        }
-        bridge.onDrag.value = { nx, ny ->
-            val r = rect.value
-            if (dragMode == "move") {
-                rect.value = floatArrayOf(
-                    (nx - r[2] / 2).coerceIn(0f, 1f - r[2]),
-                    (ny - r[3] / 2).coerceIn(0f, 1f - r[3]),
-                    r[2], r[3],
-                )
-            } else {
-                val x0 = min(r[0], nx)
-                val y0 = min(r[1], ny)
-                val w = abs(nx - r[0]).coerceIn(0.05f, 1f - x0)
-                val h = abs(ny - r[1]).coerceIn(0.05f, 1f - y0)
-                rect.value = floatArrayOf(x0, y0, w, h)
-            }
-        }
-        bridge.overlay.value = { toScreen, _ ->
-            val r = rect.value
-            val tl = toScreen(r[0], r[1])
-            val br = toScreen(r[0] + r[2], r[1] + r[3])
-            fun shade(x: Float, y: Float, w: Float, h: Float) = drawRect(
-                Color.Black.copy(alpha = 0.45f),
-                topLeft = Offset(x, y),
-                size = Size(w, h),
-            )
-            shade(0f, 0f, size.width, tl.y.coerceAtLeast(0f))
-            shade(0f, br.y, size.width, (size.height - br.y).coerceAtLeast(0f))
-            shade(0f, tl.y, tl.x.coerceAtLeast(0f), br.y - tl.y)
-            shade(br.x, tl.y, (size.width - br.x).coerceAtLeast(0f), br.y - tl.y)
-            drawRect(
-                PicxelColors.Accent,
-                topLeft = tl,
-                size = Size(br.x - tl.x, br.y - tl.y),
-                style = Stroke(3f),
-            )
-            listOf(tl, br, Offset(tl.x, br.y), Offset(br.x, tl.y)).forEach { c ->
-                drawCircle(PicxelColors.Accent, radius = 14f, center = c)
-            }
+        register()
+        // The host clears the bridge on every tool change (its LaunchedEffect
+        // may run after this panel registers); keep re-asserting our handlers
+        // while this panel stays composed so the crop frame always responds.
+        while (true) {
+            kotlinx.coroutines.delay(200)
+            if (bridge.onGrabTest.value == null) register()
         }
     }
 
     Column {
-        ChipRow(listOf("free", "1:1", "4:5", "9:16", "16:9", "A4"), aspect.value, onSelect = { applyAspect(it) })
+        ChipRow(listOf("free", "1:1", "4:5", "9:16", "16:9"), aspect.value, onSelect = { applyAspect(it) })
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Pinch to zoom (1x–6x), drag to pan the photo, drag the white corners or edge bars to frame the crop.",
+            color = PicxelColors.TextSecondary,
+            fontSize = 11.sp,
+        )
         Spacer(Modifier.height(6.dp))
         ActionButton("Apply crop") {
             val r = rect.value
             vm.commit(EditOp.Crop(r[0], r[1], r[2], r[3]))
+            transform.reset()
         }
     }
 }
@@ -918,42 +1138,43 @@ private fun FlipRotateToolPanel(vm: EditorViewModel) {
     }
 }
 
-/** AI Enhance: Real-ESRGAN x2 tiles (model downloads on demand). */
+/** AI Enhance: Real-ESRGAN x2 when downloaded; instant offline Rust Super-Enhance otherwise. */
 @Composable
 private fun AiEnhanceToolPanel(vm: EditorViewModel) {
     val manager = remember { AiModelManager(AppContext.get()) }
     val model = AiModels.UPSCALE
     val downloaded = remember { mutableStateOf(manager.isDownloaded(model)) }
-    val progress = remember { mutableFloatStateOf(0f) }
     val running = remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val download = remember { ModelDownloadController() }
 
     Column {
         Text(model.description, color = PicxelColors.TextSecondary, fontSize = 11.sp)
         if (!downloaded.value) {
-            if (progress.value > 0f) {
-                Slider(value = progress.value, onValueChange = {}, valueRange = 0f..100f, enabled = false)
-            }
-            ActionButton("Download model (${model.sizeBytes / 1_000_000} MB)") {
-                scope.launch {
-                    try {
-                        manager.ensureDownloaded(model) { d, t ->
-                            progress.value = if (t > 0) (d * 100f / t).coerceIn(0f, 100f) else 0f
-                        }
-                        downloaded.value = true
-                    } catch (e: Exception) {
-                        vm.statusText.value = "Download failed: ${e.message}"
-                    }
-                }
-            }
-        } else {
-            ActionButton("AI Enhance (x2 upscale + denoise)", enabled = !running.value) {
-                running.value = true
-                vm.commit(EditOp.AiUpscale())
-                running.value = false
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Real-ESRGAN is not downloaded yet, so AI Enhance runs the instant offline Super-Enhance engine (denoise + tone + clarity + x2).",
+                color = PicxelColors.TextSecondary,
+                fontSize = 11.sp,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        ActionButton(
+            if (downloaded.value) "AI Enhance (Real-ESRGAN x2)" else "AI Enhance (instant, offline)",
+            enabled = !running.value,
+        ) {
+            running.value = true
+            vm.commit(EditOp.AiUpscale())
+            running.value = false
+        }
+        if (!downloaded.value) {
+            Spacer(Modifier.height(6.dp))
+            ActionButton("Download Real-ESRGAN model (${model.sizeBytes / 1_000_000} MB)") {
+                download.start(model, scope, manager) { downloaded.value = true }
             }
         }
     }
+    ModelDownloadSheet(download)
 }
 
 /** AI Expand: bigger canvas with mirror padding now, LaMa outpaint hook. */

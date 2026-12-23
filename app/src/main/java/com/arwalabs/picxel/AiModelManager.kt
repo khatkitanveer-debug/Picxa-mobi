@@ -7,7 +7,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -103,7 +105,7 @@ object AiModels {
     fun byId(id: String): AiModel = ALL.first { it.id == id }
 }
 
-/** Shared ONNX session plumbing (NNAPI with CPU fallback, session cache). */
+/** Shared ONNX session plumbing (NNAPI with clean CPU/XNNPACK fallback, session cache). */
 object OrtRuntime {
 
     @Volatile
@@ -112,6 +114,9 @@ object OrtRuntime {
     private data class Cached(val key: String, val session: OrtSession)
 
     private val cache = HashMap<String, Cached>()
+
+    /** Models whose NNAPI session already failed at run time — rebuild CPU-only. */
+    private val nnapiFailed = HashSet<String>()
 
     fun environment(): OrtEnvironment = env ?: OrtEnvironment.getEnvironment().also { env = it }
 
@@ -125,9 +130,17 @@ object OrtRuntime {
                 runCatching { cached.session.close() }
                 cache.remove(model.id)
             }
-            val session = create(f)
+            val allowNnapi = synchronized(nnapiFailed) { !nnapiFailed.contains(model.id) }
+            val session = create(f, allowNnapi)
             cache[model.id] = Cached(key, session)
             return session
+        }
+    }
+
+    /** Drop the cached session for a model (forces a fresh build next time). */
+    fun invalidate(model: AiModel) {
+        synchronized(cache) {
+            cache.remove(model.id)?.let { runCatching { it.session.close() } }
         }
     }
 
@@ -138,36 +151,61 @@ object OrtRuntime {
         }
     }
 
-    private fun create(f: File): OrtSession {
-        var session: OrtSession? = null
-        try {
-            val so = OrtSession.SessionOptions()
+    /**
+     * Build a session with a clean provider fallback chain:
+     *  1. NNAPI (hardware acceleration) — skipped when the model previously
+     *     failed at run time on this device;
+     *  2. plain CPU with ORT's default full optimization level (ORT_ENABLE_ALL)
+     *     and a bounded thread pool — always available, never crashes.
+     */
+    private fun create(f: File, allowNnapi: Boolean): OrtSession {
+        if (allowNnapi) {
+            var so: OrtSession.SessionOptions? = null
             try {
-                so.addNnapi()
-            } catch (_: Throwable) {
-            }
-            session = try {
-                environment().createSession(f.absolutePath, so)
-            } catch (e: Throwable) {
-                runCatching { so.close() }
-                val cpu = OrtSession.SessionOptions()
+                so = OrtSession.SessionOptions()
                 try {
-                    cpu.setIntraOpNumThreads(4)
+                    so.addNnapi()
                 } catch (_: Throwable) {
                 }
-                val s = environment().createSession(f.absolutePath, cpu)
-                cpu.close()
-                s
-            }
-            so.close()
-        } catch (e: Throwable) {
-            if (session == null) {
-                val cpu = OrtSession.SessionOptions()
-                session = environment().createSession(f.absolutePath, cpu)
-                cpu.close()
+                try {
+                    so.setIntraOpNumThreads(4)
+                } catch (_: Throwable) {
+                }
+                return environment().createSession(f.absolutePath, so)
+            } catch (_: Throwable) {
+                runCatching { so?.close() }
+                // fall through to the CPU provider
             }
         }
-        return requireNotNull(session) { "unable to create ORT session for ${f.name}" }
+        var cpu: OrtSession.SessionOptions? = null
+        try {
+            cpu = OrtSession.SessionOptions()
+            try {
+                cpu.setIntraOpNumThreads(4)
+            } catch (_: Throwable) {
+            }
+            return environment().createSession(f.absolutePath, cpu)
+        } finally {
+            runCatching { cpu?.close() }
+        }
+    }
+
+    /**
+     * Run inference with automatic NNAPI -> CPU recovery: if the accelerated
+     * session throws at RUN time (common on some devices), remember the
+     * failure, rebuild a CPU-only session and retry once before giving up.
+     */
+    fun runWithFallback(
+        model: AiModel,
+        inputs: Map<String, FloatArray>,
+        inShapes: Map<String, LongArray>,
+    ): FloatArray {
+        val first = runCatching { runFirstOutput(sessionFor(model), inputs, inShapes) }
+        if (first.isSuccess) return first.getOrThrow()
+        synchronized(nnapiFailed) { nnapiFailed.add(model.id) }
+        invalidate(model)
+        val retry = runCatching { runFirstOutput(sessionFor(model), inputs, inShapes) }
+        return retry.getOrElse { throw first.exceptionOrNull() ?: it }
     }
 
     private fun modelFile(model: AiModel): File {
@@ -234,6 +272,7 @@ class AiModelManager(private val context: Context) {
     suspend fun ensureDownloaded(
         model: AiModel,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+        isActive: () -> Boolean = { true },
     ): File = withContext(Dispatchers.IO) {
         val dest = file(model)
         if (isDownloaded(model)) return@withContext dest
@@ -247,7 +286,12 @@ class AiModelManager(private val context: Context) {
             }
             conn.connect()
             val code = conn.responseCode
-            if (code !in 200..299) throw IOException("HTTP $code for ${resolvedUrl(model)}")
+            if (code !in 200..299) {
+                throw IOException(
+                    "HTTP $code ${conn.responseMessage.orEmpty().trim()} while downloading " +
+                        "${model.fileName} (source: ${resolvedUrl(model)})",
+                )
+            }
             val total = conn.contentLengthLong.takeIf { it > 0 } ?: model.sizeBytes
             conn.inputStream.use { input ->
                 tmp.outputStream().use { out ->
@@ -255,11 +299,15 @@ class AiModelManager(private val context: Context) {
                     var read = 0L
                     var lastReport = 0L
                     while (true) {
+                        // cooperative cancellation: sheet Cancel button or a
+                        // disposed caller stops the transfer immediately
+                        if (!isActive()) throw CancellationException("Download cancelled")
+                        ensureActive()
                         val n = input.read(buf)
                         if (n <= 0) break
                         out.write(buf, 0, n)
                         read += n
-                        if (read - lastReport > 512 * 1024) {
+                        if (read - lastReport > 256 * 1024) {
                             lastReport = read
                             onProgress(read, total)
                         }
@@ -319,7 +367,14 @@ class UpscaleEngine(context: Context) {
         withContext(Dispatchers.Default) {
             val model = AiModels.UPSCALE
             if (manager.isDownloaded(model)) {
-                aiTiled(src, model, onProgress)
+                try {
+                    aiTiled(src, model, onProgress)
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    // network / NNAPI / session failure: fall back instantly
+                    // to the offline Rust Super-Enhance engine
+                    proFallback(src, onProgress)
+                }
             } else {
                 proFallback(src, onProgress)
             }
@@ -397,7 +452,7 @@ class UpscaleEngine(context: Context) {
                     inp[S * S + i] = (p shr 8 and 0xFF) / 255f
                     inp[2 * S * S + i] = (p and 0xFF) / 255f
                 }
-                val map = OrtRuntime.runFirstOutput(session, mapOf(inputName to inp), mapOf(inputName to inShape))
+                val map = OrtRuntime.runWithFallback(model, mapOf(inputName to inp), mapOf(inputName to inShape))
                 val plane = S * S
                 val plane2 = S * 2
                 for (i in 0 until plane2) {

@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -70,25 +71,25 @@ class ObjectRemoverEngine(context: Context) {
         // note: toRgbaBytes of src repeated per call is heavy on export path;
         // acceptable for a one-shot removal operation.
 
-        // -------- 3. inpaint the crop
+        // -------- 3. inpaint the crop: LaMa when downloaded, Telea otherwise.
+        //        A LaMa runtime failure (NNAPI / session / corrupt output)
+        //        also falls back to Telea instead of erroring out.
         val fixedCrop: Bitmap
         val lama = AiModels.OBJ_LAMA
         if (useAi && manager.isDownloaded(lama)) {
             onProgress(5)
-            manager.ensureDownloaded(lama)
-            fixedCrop = runLama(cropBytes, mask, x0, y0, cw, ch, onProgress)
+            fixedCrop = try {
+                runLama(cropBytes, mask, x0, y0, cw, ch, onProgress)
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                onProgress(30)
+                teleaInpaintCrop(cropBytes, maskBytes, x0, y0, cw, ch, w)
+            }
         } else {
             onProgress(30)
-            // Telea fallback on the crop only
-            val cropMask = ByteArray(cw * ch)
-            for (y in 0 until ch) {
-                for (x in 0 until cw) {
-                    cropMask[y * cw + x] = maskBytes[(y0 + y) * w + (x0 + x)]
-                }
-            }
-            val out = PicxelRustBridge.inpaintTelea(cropBytes.toRgbaBytes(), cw, ch, cropMask, 8)
-            fixedCrop = PicxelRustBridge.rgbaBytesToBitmap(out, cw, ch)
+            fixedCrop = teleaInpaintCrop(cropBytes, maskBytes, x0, y0, cw, ch, w)
         }
+        cropBytes.recycle()
         onProgress(85)
 
         // -------- 4. feathered paste back at original resolution
@@ -122,6 +123,23 @@ class ObjectRemoverEngine(context: Context) {
         blendedCrop.recycle()
         onProgress(100)
         result
+    }
+
+    /** Instant Rust Telea inpainting over the padded crop (offline path). */
+    private fun teleaInpaintCrop(
+        crop: Bitmap,
+        maskBytes: ByteArray,
+        x0: Int, y0: Int, cw: Int, ch: Int,
+        w: Int,
+    ): Bitmap {
+        val cropMask = ByteArray(cw * ch)
+        for (y in 0 until ch) {
+            for (x in 0 until cw) {
+                cropMask[y * cw + x] = maskBytes[(y0 + y) * w + (x0 + x)]
+            }
+        }
+        val out = PicxelRustBridge.inpaintTelea(crop.toRgbaBytes(), cw, ch, cropMask, 8)
+        return PicxelRustBridge.rgbaBytesToBitmap(out, cw, ch)
     }
 
     /** Run LaMa on the padded crop, resized to the network input, then back. */
@@ -167,8 +185,8 @@ class ObjectRemoverEngine(context: Context) {
         onProgress(20)
         val shape = longArrayOf(1, 3, S.toLong(), S.toLong())
         val mshape = longArrayOf(1, 1, S.toLong(), S.toLong())
-        val out = OrtRuntime.runFirstOutput(
-            session,
+        val out = OrtRuntime.runWithFallback(
+            model,
             mapOf(imageName to img, maskName to msk),
             mapOf(imageName to shape, maskName to mshape),
         )

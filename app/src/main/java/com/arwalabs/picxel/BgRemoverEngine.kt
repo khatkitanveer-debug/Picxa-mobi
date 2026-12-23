@@ -24,6 +24,9 @@ class BgRemoverEngine(context: Context) {
     /**
      * @param src working bitmap (opaque).
      * @return RGBA bitmap with straight alpha; fully transparent background.
+     * @throws IllegalStateException when the model is not downloaded — the UI
+     *         checks first and offers the download sheet instead of silently
+     *         streaming hundreds of MB in the background.
      */
     suspend fun removeBackground(
         src: Bitmap,
@@ -31,10 +34,13 @@ class BgRemoverEngine(context: Context) {
         refine: Boolean = true,
         onProgress: (Int) -> Unit = {},
     ): Bitmap = withContext(Dispatchers.Default) {
-        manager.ensureDownloaded(model) { d, t ->
-            onProgress(if (t > 0) ((d * 100L) / t).toInt().coerceIn(0, 60) else 0)
+        if (!manager.isDownloaded(model)) {
+            throw IllegalStateException(
+                "The ${model.displayName} model is not downloaded yet " +
+                    "(~${model.sizeBytes / 1_000_000} MB) — download it first",
+            )
         }
-        onProgress(60)
+        onProgress(5)
         val session = OrtRuntime.sessionFor(model)
         val S = model.inputSize
         val w = src.width
@@ -56,7 +62,11 @@ class BgRemoverEngine(context: Context) {
             inp[S * S + i] = ((p shr 8 and 0xFF) / 255f - mean[1]) / std[1]
             inp[2 * S * S + i] = ((p and 0xFF) / 255f - mean[2]) / std[2]
         }
-        val map = OrtRuntime.runFirstOutput(session, mapOf(inputName to inp), mapOf(inputName to longArrayOf(1, 3, S.toLong(), S.toLong())))
+        val map = OrtRuntime.runWithFallback(
+            model,
+            mapOf(inputName to inp),
+            mapOf(inputName to longArrayOf(1, 3, S.toLong(), S.toLong())),
+        )
         onProgress(80)
 
         // -------- 2. alpha map -> bytes (sigmoid optional, clamp, upscale)
