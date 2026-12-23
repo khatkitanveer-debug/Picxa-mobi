@@ -95,7 +95,7 @@ fn gray_world(img: &mut Img, amount: f32) {
         mg += src[i * 4 + 1] as f64;
         mb += src[i * 4 + 2] as f64;
     }
-    mr /= n; mg /= n; mb /= n;
+    mr /= n as f64; mg /= n as f64; mb /= n as f64;
     let target = 0.299 * mr + 0.587 * mg + 0.114 * mb;
     if target < 1.0 {
         return;
@@ -196,9 +196,9 @@ mod tests {
     fn test_super_enhance_runs_and_preserves_alpha() {
         // noisy-ish flat image with a transparent corner pixel
         let mut buf = vec![0u8; 16 * 16 * 4];
-        for (i, b) in buf.iter_mut().enumerate().step_by(4) {
+        for i in (0..buf.len()).step_by(4) {
             let v = 110 + ((i / 4 * 37) % 23) as u8;
-            *b = v;
+            buf[i] = v;
             buf[i + 1] = v;
             buf[i + 2] = v;
             buf[i + 3] = 255;
@@ -245,6 +245,24 @@ mod tests {
             let m = mean(v);
             v.iter().map(|x| (x - m).powi(2)).sum::<f32>() / v.len() as f32
         };
-        assert!(var(&after) < var(&src_before) * 0.7, "noise must be reduced");
+        // Measure noise on a flat patch (columns 1..6) — whole-image variance is
+        // dominated by the 100-vs-180 step, not the noise we want to quantify.
+        let patch = |p: &[f32], lo: usize, hi: usize| {
+            (0..h)
+                .flat_map(move |y| (lo..hi).map(move |x| p[y * w + x]))
+                .collect::<Vec<f32>>()
+        };
+        let before_var = var(&patch(&src_before, 1, 6));
+        let after_var = var(&patch(&after, 1, 6));
+        assert!(after_var < before_var * 0.7, "noise must be reduced");
+        // the half-image edge must survive: right side stays far brighter
+        let left_mean = mean(&patch(&after, 1, 6));
+        let right_mean = mean(&patch(&after, 10, 15));
+        assert!(
+            right_mean - left_mean > 60.0,
+            "edge must be preserved (left {} vs right {})",
+            left_mean,
+            right_mean
+        );
     }
 }

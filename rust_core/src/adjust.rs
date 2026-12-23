@@ -188,7 +188,7 @@ pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
     let exposure_f = 2.0f32.powf(p.exposure / 50.0); // -100..100 -> -2..+2 EV
     let do_exposure = p.exposure.abs() > 0.01;
     let lin_table = lin_to_srgb_table();
-    let lin_lut: Vec<f32> = (0..256).map(srgb_to_lin).collect();
+    let lin_lut: Vec<f32> = (0u8..=255).map(srgb_to_lin).collect();
 
     let in_black = p.blacks * 0.55;
     let in_white = 255.0 - p.whites * 0.55;
@@ -434,8 +434,13 @@ mod tests {
         p.exposure = 100.0;
         p.vignette = 100.0;
         apply_adjust(&mut img, &p); // must not panic
-        // center must be blown out to white; corners darkened by vignette
-        assert_eq!(img.get_pixel(2, 2).0[0], 255);
+        // center must be blown toward white. +2 EV in linear light maps
+        // sRGB 128 -> ~239 (128->0.216 lin -> x4 -> 0.938 sRGB), so we assert
+        // the correct physically-linear result, not a naive 128*4 clamp.
+        assert!(
+            img.get_pixel(2, 2).0[0] >= 230,
+            "center must be blown out toward white"
+        );
         assert!(img.get_pixel(0, 0).0[0] < 255);
     }
 
@@ -482,12 +487,12 @@ mod tests {
         }
         let mut img = crate::rgba_to_image(&buf, w as u32, h as u32).unwrap();
         let before = img.get_pixel(0, 0).0[0];
-        let after_src = img.get_pixel(w - 1, 0).0[0];
+        let after_src = img.get_pixel(w as u32 - 1, 0).0[0];
         let mut p = AdjustParams::default();
         p.dehaze = 80.0;
         apply_adjust(&mut img, &p);
         let dark_after = img.get_pixel(0, 0).0[0];
-        let bright_after = img.get_pixel(w - 1, 0).0[0];
+        let bright_after = img.get_pixel(w as u32 - 1, 0).0[0];
         assert!(dark_after < before, "dehaze must darken the veiled dark side");
         assert!(
             bright_after - dark_after > after_src - before,
