@@ -1,0 +1,834 @@
+package com.arwalabs.picxel
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+// ---------------------------------------------------------------------------
+// Edit operations. All coordinates are normalized 0..1 against the bitmap
+// dimensions at the time the op is applied, so the exact same list replays
+// losslessly on the full-resolution original during export.
+// ---------------------------------------------------------------------------
+
+sealed class EditOp {
+    abstract fun label(): String
+
+    data class Crop(val x: Float, val y: Float, val w: Float, val h: Float) : EditOp() {
+        override fun label() = "Crop"
+    }
+    data class Rotate90(val times: Int) : EditOp() {
+        override fun label() = "Rotate"
+    }
+    data class RotateFine(val degrees: Float) : EditOp() {
+        override fun label() = "Straighten"
+    }
+    data class Flip(val horizontal: Boolean) : EditOp() {
+        override fun label() = "Flip"
+    }
+    data class Resize(val factor: Float) : EditOp() {
+        override fun label() = "Resize"
+    }
+    data class Perspective(val corners: List<List<Float>>) : EditOp() {
+        override fun label() = "Perspective"
+        fun toJson(w: Int, h: Int): String {
+            val sb = StringBuilder("[")
+            corners.forEachIndexed { i, c ->
+                sb.append('[').append(c[0] * w).append(',').append(c[1] * h).append(']')
+                if (i < corners.size - 1) sb.append(',')
+            }
+            sb.append(']')
+            return sb.toString()
+        }
+    }
+    data class FreeCrop(val polygon: List<List<Float>>) : EditOp() {
+        override fun label() = "Free Crop"
+        fun toJson(w: Int, h: Int): String = pointsToJson(polygon, w, h)
+        /** Pixel-space bounding box of the polygon (matches Rust free_crop). */
+        fun bbox(w: Int, h: Int): IntArray {
+            val minXF = polygon.minOf { it[0] } * w
+            val maxXF = polygon.maxOf { it[0] } * w
+            val minYF = polygon.minOf { it[1] } * h
+            val maxYF = polygon.maxOf { it[1] } * h
+            val minX = minXF.toInt().coerceIn(0, w - 1)
+            val minY = minYF.toInt().coerceIn(0, h - 1)
+            val maxX = ceil(maxXF).toInt().coerceIn(0, w - 1)
+            val maxY = ceil(maxYF).toInt().coerceIn(0, h - 1)
+            return intArrayOf(minX, minY, maxX, maxY)
+        }
+    }
+    data class ShapeCrop(val shape: String, val json: String) : EditOp() {
+        override fun label() = "Shape Crop"
+        fun toJson(w: Int, h: Int): String {
+            val src = JSONObject(json)
+            src.put("cx", src.optDouble("cx", 0.5) * w)
+            src.put("cy", src.optDouble("cy", 0.5) * h)
+            src.put("rx", src.optDouble("rx", 0.45) * w)
+            src.put("ry", src.optDouble("ry", 0.45) * h)
+            return src.toString()
+        }
+    }
+    data class Adjust(val json: String) : EditOp() {
+        override fun label() = "Adjust"
+    }
+    data class Effect(val id: String, val strength: Int, val fade: Int, val blend: Int, val angle: Float) : EditOp() {
+        override fun label() = "Effect"
+    }
+    data class Enhance(val strength: Int) : EditOp() {
+        override fun label() = "Enhance"
+    }
+    data class Curves(val master: String, val r: String, val g: String, val b: String) : EditOp() {
+        override fun label() = "Curves"
+    }
+    data class TiltShift(val json: String) : EditOp() {
+        override fun label() = "Tilt Shift"
+    }
+    data class Warp(val json: String) : EditOp() {
+        override fun label() = "Stretch"
+        /** Scale normalized stroke coordinates to pixel space. */
+        fun scaledJson(w: Int, h: Int): String {
+            val obj = JSONObject(json)
+            val strokes = obj.optJSONArray("strokes") ?: return json
+            val minDim = min(w, h)
+            for (i in 0 until strokes.length()) {
+                val s = strokes.optJSONObject(i) ?: continue
+                s.put("cx", s.optDouble("cx", 0.5) * w)
+                s.put("cy", s.optDouble("cy", 0.5) * h)
+                s.put("dx", s.optDouble("dx", 0.0) * w)
+                s.put("dy", s.optDouble("dy", 0.0) * h)
+                s.put("radius", s.optDouble("radius", 0.15) * minDim)
+            }
+            return obj.toString()
+        }
+    }
+    data class CloneStamp(val json: String) : EditOp() {
+        override fun label() = "Clone"
+        fun scaledJson(w: Int, h: Int): String {
+            val obj = JSONObject(json)
+            val dabs = obj.optJSONArray("dabs") ?: return json
+            val minDim = min(w, h)
+            for (i in 0 until dabs.length()) {
+                val d = dabs.optJSONObject(i) ?: continue
+                d.put("sx", d.optDouble("sx", 0.0) * w)
+                d.put("sy", d.optDouble("sy", 0.0) * h)
+                d.put("tx", d.optDouble("tx", 0.0) * w)
+                d.put("ty", d.optDouble("ty", 0.0) * h)
+                d.put("radius", d.optDouble("radius", 0.03) * minDim)
+            }
+            return obj.toString()
+        }
+    }
+    data class SpotHeal(val x: Float, val y: Float, val radius: Float) : EditOp() {
+        override fun label() = "Spot Heal"
+    }
+    data class Smooth(val strength: Float) : EditOp() {
+        override fun label() = "Smooth"
+    }
+    data class Dodge(val x: Float, val y: Float, val radius: Float, val strength: Float) : EditOp() {
+        override fun label() = "Brighten"
+    }
+    data class InpaintMask(val maskIndex: Int, val radius: Int) : EditOp() {
+        override fun label() = "Remove"
+    }
+    data class Dispersion(val maskIndex: Int, val json: String) : EditOp() {
+        override fun label() = "Dispersion"
+    }
+    data class MotionTrail(val maskIndex: Int, val json: String) : EditOp() {
+        override fun label() = "Motion"
+    }
+    data class BlendLayer(val layerIndex: Int, val mode: String, val opacity: Float) : EditOp() {
+        override fun label() = "Layer"
+    }
+    data class AiUpscale(val modelId: String = "upscale") : EditOp() {
+        override fun label() = "AI Enhance"
+    }
+    data class AiRemoveBg(val modelId: String = "bg_fast") : EditOp() {
+        override fun label() = "Remove BG"
+    }
+    data class AiRemoveObject(val maskIndex: Int, val useAi: Boolean) : EditOp() {
+        override fun label() = "AI Remove"
+    }
+    data class Expand(val factor: Float, val useAi: Boolean) : EditOp() {
+        override fun label() = "AI Expand"
+    }
+}
+
+fun pointsToJson(points: List<List<Float>>, w: Int, h: Int): String {
+    val sb = StringBuilder("[")
+    points.forEachIndexed { i, p ->
+        sb.append('[').append(p[0] * w).append(',').append(p[1] * h).append(']')
+        if (i < points.size - 1) sb.append(',')
+    }
+    sb.append(']')
+    return sb.toString()
+}
+
+/** Draggable text / sticker / brush overlay. Positions are normalized. */
+data class OverlayItem(
+    val id: Long,
+    val kind: String,          // "text" | "sticker" | "brush"
+    val payload: String,       // JSON payload (see EditorViewModel drawers)
+    val cx: Float = 0.5f,
+    val cy: Float = 0.5f,
+    val scale: Float = 1.0f,
+    val rotation: Float = 0.0f,
+)
+
+// ---------------------------------------------------------------------------
+// ViewModel
+// ---------------------------------------------------------------------------
+
+class EditorViewModel : ViewModel() {
+
+    var original: Bitmap? = null
+        private set
+
+    /** Working bitmap (proxy resolution). */
+    var proxy = mutableStateOf<Bitmap?>(null)
+        private set
+
+    /** Recomposited preview = proxy + overlays. */
+    var preview = mutableStateOf<Bitmap?>(null)
+        private set
+
+    val ops = mutableListOf<EditOp>()
+
+    /** Painted masks / blend layers referenced by index from ops. */
+    val assets = mutableListOf<Bitmap?>()
+
+    val overlays = mutableStateListOf<OverlayItem>()
+
+    val busy = mutableStateOf(false)
+    val statusText = mutableStateOf("")
+    val canUndo = mutableStateOf(false)
+    val canRedo = mutableStateOf(false)
+
+    /** Transient operation rendered in the preview only (live slider feedback). */
+    private var previewOp = mutableStateOf<EditOp?>(null)
+
+    fun setPreviewOp(op: EditOp?) {
+        previewOp.value = op
+        recompose()
+    }
+
+    private data class Snap(val bitmap: Bitmap, val opsSize: Int, val overlays: List<OverlayItem>)
+    private val undoStack = ArrayDeque<Snap>()
+    private val redoStack = ArrayDeque<Snap>()
+
+    private val bgEngine by lazy { BgRemoverEngine(AppContext.get()) }
+    private val objEngine by lazy { ObjectRemoverEngine(AppContext.get()) }
+    private val upscaleEngine by lazy { UpscaleEngine(AppContext.get()) }
+
+    companion object {
+        const val PROXY_MAX = 1440
+        const val EXPORT_MAX_PIXELS = 30_000_000
+        private var nextOverlayId = 1L
+        fun newOverlayId(): Long = nextOverlayId++
+    }
+
+    // ---------------------------------------------------------------- load
+
+    fun load(uri: Uri) {
+        busy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val full = PicxelRustBridge.decodeUri(uri, maxDim = 4096)
+                if (full == null) {
+                    statusText.value = "Could not open image"
+                    busy.value = false
+                    return@launch
+                }
+                val longSide = max(full.width, full.height)
+                val scale = (PROXY_MAX.toFloat() / longSide).coerceAtMost(1f)
+                val pw = (full.width * scale).toInt().coerceAtLeast(1)
+                val ph = (full.height * scale).toInt().coerceAtLeast(1)
+                val p = if (pw == full.width && ph == full.height) {
+                    full.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    Bitmap.createScaledBitmap(full, pw, ph, true)
+                }
+                original = full
+                proxy.value = p
+                ops.clear()
+                assets.clear()
+                overlays.clear()
+                undoStack.clear()
+                redoStack.clear()
+                refreshFlags()
+                recompose()
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
+    fun close() {
+        original?.recycle()
+        original = null
+        proxy.value?.recycle()
+        proxy.value = null
+        preview.value?.recycle()
+        preview.value = null
+        assets.forEach { it?.recycle() }
+        assets.clear()
+    }
+
+    // ------------------------------------------------------- undo / redo
+
+    private fun snapshot(): Snap {
+        val p = proxy.value ?: error("no image")
+        return Snap(p.copy(Bitmap.Config.ARGB_8888, false), ops.size, overlays.toList())
+    }
+
+    private fun restoreFrom(snap: Snap) {
+        proxy.value?.let { if (it !== snap.bitmap) it.recycle() }
+        proxy.value = snap.bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        while (ops.size > snap.opsSize) ops.removeAt(ops.size - 1)
+        overlays.clear()
+        overlays.addAll(snap.overlays)
+        refreshFlags()
+        recompose()
+    }
+
+    private fun refreshFlags() {
+        canUndo.value = undoStack.isNotEmpty()
+        canRedo.value = redoStack.isNotEmpty()
+    }
+
+    /** Take an undo snapshot, then apply + record the op on the proxy. */
+    fun commit(op: EditOp) {
+        if (proxy.value == null || busy.value) return
+        busy.value = true
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                undoStack.addLast(snapshot())
+                if (undoStack.size > 10) undoStack.removeFirst()
+                redoStack.clear()
+                val p = proxy.value ?: return@launch
+                proxy.value = applyOp(p, op)
+                ops.add(op)
+                refreshFlags()
+                recompose()
+            } catch (e: Exception) {
+                statusText.value = "Error: ${e.message}"
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
+    fun undo() {
+        val cur = undoStack.removeLastOrNull() ?: return
+        proxy.value?.let { redoStack.addLast(snapshot()) }
+        restoreFrom(cur)
+    }
+
+    fun redo() {
+        val cur = redoStack.removeLastOrNull() ?: return
+        proxy.value?.let { undoStack.addLast(snapshot()) }
+        restoreFrom(cur)
+    }
+
+    fun addOverlay(item: OverlayItem) {
+        overlays.add(item)
+        recompose()
+    }
+
+    fun updateOverlay(item: OverlayItem) {
+        val idx = overlays.indexOfFirst { it.id == item.id }
+        if (idx >= 0) overlays[idx] = item
+        recompose()
+    }
+
+    fun removeOverlay(id: Long) {
+        overlays.removeAll { it.id == id }
+        recompose()
+    }
+
+    fun selectOverlay(pointX: Float, pointY: Float): OverlayItem? {
+        // topmost overlay whose center is within a normalized radius
+        val hitR = 0.12f
+        for (i in overlays.indices.reversed()) {
+            val item = overlays[i]
+            if (item.kind == "brush") continue
+            val dx = pointX - item.cx
+            val dy = pointY - item.cy
+            if (dx * dx + dy * dy < hitR * hitR) return item
+        }
+        return null
+    }
+
+    /** Store a mask/layer asset and return its index. */
+    fun putAsset(bmp: Bitmap): Int {
+        assets.add(bmp)
+        return assets.size - 1
+    }
+
+    // ------------------------------------------------------- apply engine
+
+    private suspend fun applyOp(base: Bitmap, op: EditOp): Bitmap = withContext(Dispatchers.Default) {
+        val w = base.width
+        val h = base.height
+        val bridge = PicxelRustBridge
+        when (op) {
+            is EditOp.Crop -> {
+                val x = (op.x * w).toInt().coerceIn(0, w - 1)
+                val y = (op.y * h).toInt().coerceIn(0, h - 1)
+                val cw = (op.w * w).toInt().coerceAtLeast(1).coerceAtMost(w - x)
+                val ch = (op.h * h).toInt().coerceAtLeast(1).coerceAtMost(h - y)
+                Bitmap.createBitmap(base, x, y, cw, ch)
+            }
+            is EditOp.Rotate90 -> {
+                val m = Matrix()
+                m.postRotate(90f * op.times)
+                Bitmap.createBitmap(base, 0, 0, w, h, m, true)
+            }
+            is EditOp.RotateFine -> {
+                val out = bridge.rotateFine(base.toRgbaBytes(), w, h, op.degrees)
+                val rad = Math.toRadians(op.degrees.toDouble())
+                val nw = ceil(w * kotlin.math.abs(Math.cos(rad)) + h * kotlin.math.abs(Math.sin(rad))).toInt()
+                val nh = ceil(w * kotlin.math.abs(Math.sin(rad)) + h * kotlin.math.abs(Math.cos(rad))).toInt()
+                bridge.rgbaBytesToBitmap(out, nw, nh, hasAlpha = true)
+            }
+            is EditOp.Flip -> {
+                val out = bridge.flipImage(base.toRgbaBytes(), w, h, op.horizontal)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.Resize -> {
+                val tw = (w * op.factor).toInt().coerceIn(16, 6144)
+                val th = (h * op.factor).toInt().coerceIn(16, 6144)
+                val out = bridge.resizeImage(base.toRgbaBytes(), w, h, tw, th)
+                bridge.rgbaBytesToBitmap(out, tw, th)
+            }
+            is EditOp.Perspective -> {
+                val out = bridge.applyPerspective(base.toRgbaBytes(), w, h, op.toJson(w, h), outW(w, op.corners), outH(h, op.corners))
+                bridge.rgbaBytesToBitmap(out, outW(w, op.corners), outH(h, op.corners), hasAlpha = true)
+            }
+            is EditOp.FreeCrop -> {
+                val bbox = op.bbox(w, h)
+                val cw = bbox[2] - bbox[0] + 1
+                val ch = bbox[3] - bbox[1] + 1
+                val out = bridge.freeCrop(base.toRgbaBytes(), w, h, op.toJson(w, h))
+                val bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(out))
+                bmp.setHasAlpha(true)
+                bmp
+            }
+            is EditOp.ShapeCrop -> {
+                val out = bridge.shapeCrop(base.toRgbaBytes(), w, h, op.shape, op.toJson(w, h))
+                bridge.rgbaBytesToBitmap(out, w, h, hasAlpha = true)
+            }
+            is EditOp.Adjust -> {
+                val out = bridge.applyAdjust(base.toRgbaBytes(), w, h, op.json)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.Effect -> {
+                val out = bridge.applyEffect(base.toRgbaBytes(), w, h, op.id, op.strength, op.fade, op.blend, op.angle)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.Enhance -> {
+                val out = bridge.autoEnhance(base.toRgbaBytes(), w, h, op.strength)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.Curves -> {
+                val out = bridge.applyCurves(base.toRgbaBytes(), w, h, op.master, op.r, op.g, op.b)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.TiltShift -> {
+                val out = bridge.applyTiltShift(base.toRgbaBytes(), w, h, op.json)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.Warp -> {
+                val out = bridge.applyWarp(base.toRgbaBytes(), w, h, op.scaledJson(w, h))
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.CloneStamp -> {
+                val out = bridge.cloneStamp(base.toRgbaBytes(), w, h, op.scaledJson(w, h))
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.SpotHeal -> {
+                val out = bridge.spotHeal(base.toRgbaBytes(), w, h, op.x * w, op.y * h, op.radius * min(w, h))
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.Smooth -> {
+                val out = bridge.smoothSkin(base.toRgbaBytes(), w, h, op.strength)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.Dodge -> {
+                val out = bridge.dodgeRegion(base.toRgbaBytes(), w, h, op.x * w, op.y * h, op.radius * min(w, h), op.strength)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.InpaintMask -> {
+                val mask = scaledAsset(op.maskIndex, w, h)
+                val mb = bridge.alphaMaskBytes(mask)
+                val out = bridge.inpaintTelea(base.toRgbaBytes(), w, h, mb, op.radius)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.Dispersion -> {
+                val mask = scaledAsset(op.maskIndex, w, h)
+                val mb = bridge.alphaMaskBytes(mask)
+                val out = bridge.applyDispersion(base.toRgbaBytes(), w, h, mb, op.json)
+                bridge.rgbaBytesToBitmap(out, w, h, hasAlpha = true)
+            }
+            is EditOp.MotionTrail -> {
+                val mask = scaledAsset(op.maskIndex, w, h)
+                val mb = bridge.alphaMaskBytes(mask)
+                val out = bridge.applyMotionTrail(base.toRgbaBytes(), w, h, mb, op.json)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.BlendLayer -> {
+                val layer = scaledAsset(op.layerIndex, w, h)
+                val out = bridge.blendLayers(base.toRgbaBytes(), layer.toRgbaBytes(), w, h, op.mode, op.opacity)
+                bridge.rgbaBytesToBitmap(out, w, h)
+            }
+            is EditOp.AiUpscale -> {
+                val up = upscaleEngine.upscaleX2(base) { }
+                val down = Bitmap.createScaledBitmap(up, w, h, true)
+                if (down !== up) up.recycle()
+                down
+            }
+            is EditOp.AiRemoveBg -> {
+                bgEngine.removeBackground(base, AiModels.byId(op.modelId), refine = true) { }
+            }
+            is EditOp.AiRemoveObject -> {
+                val mask = scaledAsset(op.maskIndex, w, h)
+                objEngine.remove(base, mask, useAi = op.useAi) { }
+            }
+            is EditOp.Expand -> expandCanvas(base, op.factor, op.useAi)
+        }
+    }
+
+    private fun outW(w: Int, corners: List<List<Float>>): Int =
+        max(hypot((corners[0][0] - corners[1][0]) * w, (corners[0][1] - corners[1][1]) * w),
+            hypot((corners[3][0] - corners[2][0]) * w, (corners[3][1] - corners[2][1]) * w))
+        .toInt().coerceAtLeast(8)
+
+    private fun outH(h: Int, corners: List<List<Float>>): Int =
+        max(hypot((corners[0][0] - corners[3][0]) * h, (corners[0][1] - corners[3][1]) * h),
+            hypot((corners[1][0] - corners[2][0]) * h, (corners[1][1] - corners[2][1]) * h))
+        .toInt().coerceAtLeast(8)
+
+    private fun scaledAsset(index: Int, w: Int, h: Int): Bitmap {
+        val bmp = assets.getOrNull(index) ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        return if (bmp.width == w && bmp.height == h) bmp else Bitmap.createScaledBitmap(bmp, w, h, true)
+    }
+
+    private suspend fun expandCanvas(base: Bitmap, factor: Float, useAi: Boolean): Bitmap {
+        val w = base.width
+        val h = base.height
+        val nw = (w * factor).toInt().coerceAtLeast(8)
+        val nh = (h * factor).toInt().coerceAtLeast(8)
+        val canvasBmp = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888)
+        val c = Canvas(canvasBmp)
+        c.drawColor(Color.TRANSPARENT)
+        val dx = (nw - w) / 2f
+        val dy = (nh - h) / 2f
+        c.drawBitmap(base, dx, dy, null)
+        // mirror-edge padding fallback: reflect the image outwards on all sides
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        val m = Matrix()
+        m.setScale(-1f, 1f)
+        m.postTranslate(dx, dy)
+        c.drawBitmap(base, m, paint)
+        m.reset()
+        m.setScale(-1f, 1f)
+        m.postTranslate(dx + 2f * w, dy)
+        c.drawBitmap(base, m, paint)
+        m.reset()
+        m.setScale(1f, -1f)
+        m.postTranslate(dx, dy)
+        c.drawBitmap(base, m, paint)
+        m.reset()
+        m.setScale(1f, -1f)
+        m.postTranslate(dx, dy + 2f * h)
+        c.drawBitmap(base, m, paint)
+        if (useAi) {
+            // LaMa outpainting hook: mask the border ring and inpaint it.
+            val mask = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888)
+            val mc = Canvas(mask)
+            mc.drawColor(Color.TRANSPARENT)
+            val mp = Paint().apply { color = Color.RED }
+            mc.drawRect(0f, 0f, nw.toFloat(), dy, mp)
+            mc.drawRect(0f, dy + h, nw.toFloat(), nh.toFloat(), mp)
+            mc.drawRect(0f, dy, dx, dy + h, mp)
+            mc.drawRect(dx + w, dy, nw.toFloat(), dy + h, mp)
+            val out = objEngine.remove(canvasBmp, mask, useAi = true) { }
+            mask.recycle()
+            canvasBmp.recycle()
+            return out
+        }
+        return canvasBmp
+    }
+
+    // ------------------------------------------------------- overlays
+
+    /** Composite proxy (+ optional preview op) + overlays into the preview. */
+    private var recomposeJob: kotlinx.coroutines.Job? = null
+
+    fun recompose() {
+        val p = proxy.value ?: return
+        recomposeJob?.cancel()
+        recomposeJob = viewModelScope.launch(Dispatchers.Default) {
+            var out = p.copy(Bitmap.Config.ARGB_8888, true)
+            val pop = previewOp.value
+            if (pop != null) {
+                val adjusted = applyOp(out, pop)
+                if (adjusted !== out) out.recycle()
+                out = adjusted
+            }
+            drawOverlays(Canvas(out), overlays, out.width, out.height)
+            val old = preview.value
+            preview.value = out
+            old?.recycle()
+        }
+    }
+
+    /** Draw all overlay items onto any canvas at any resolution. */
+    fun drawOverlays(canvas: Canvas, items: List<OverlayItem>, w: Int, h: Int) {
+        val minDim = min(w, h).toFloat()
+        for (item in items) {
+            when (item.kind) {
+                "text" -> drawTextItem(canvas, item, w, h, minDim)
+                "sticker" -> drawStickerItem(canvas, item, w, h, minDim)
+                "brush" -> drawBrushItem(canvas, item, w, h, minDim)
+            }
+        }
+    }
+
+    private fun drawTextItem(canvas: Canvas, item: OverlayItem, w: Int, h: Int, minDim: Float) {
+        val payload = JSONObject(item.payload)
+        val text = payload.optString("text", "")
+        if (text.isEmpty()) return
+        val size = (payload.optDouble("size", 0.08) * minDim).toFloat()
+        val color = parseColor(payload.optString("color", "#FFFFFF"))
+        val strokeW = (payload.optDouble("stroke", 0.0) * minDim).toFloat()
+        val strokeColor = parseColor(payload.optString("strokeColor", "#000000"))
+        val shadow = payload.optBoolean("shadow", true)
+        val curve = payload.optDouble("curve", 0.0).toFloat()
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            textSize = size
+            typeface = Typeface.create(payload.optString("font", "sans-serif"), Typeface.NORMAL)
+        }
+        val strokePaint = Paint(paint).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = strokeW
+            this.color = strokeColor
+        }
+        val shadowPaint = Paint(paint).apply {
+            setShadowLayer(size * 0.12f, size * 0.05f, size * 0.08f, 0xB3000000.toInt())
+        }
+        val cx = item.cx * w
+        val cy = item.cy * h
+
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(item.rotation)
+        canvas.scale(item.scale, item.scale)
+
+        if (curve == 0f) {
+            val tw = paint.measureText(text)
+            if (shadow) canvas.drawText(text, -tw / 2f, 0f, shadowPaint)
+            if (strokeW > 0f) canvas.drawText(text, -tw / 2f, 0f, strokePaint)
+            canvas.drawText(text, -tw / 2f, 0f, paint)
+        } else {
+            // arc-curved text: glyphs placed along a circle whose radius keeps
+            // the total arc length roughly equal to the flat text width
+            val sign = if (curve > 0) 1f else -1f
+            val radius = text.length * size * 0.6f / kotlin.math.abs(curve).coerceAtLeast(0.05f)
+            val chars = text.toCharArray()
+            val widths = FloatArray(chars.size)
+            paint.getTextWidths(text, widths)
+            val total = widths.sum()
+            var angle = -(total / radius) / 2f * sign
+            for ((i, ch) in chars.withIndex()) {
+                val half = (widths[i] / radius) / 2f
+                canvas.save()
+                canvas.rotate(Math.toDegrees((angle + half).toDouble()).toFloat())
+                canvas.translate(0f, -radius * sign)
+                canvas.rotate(90f * sign)
+                val cw2 = paint.measureText(ch.toString())
+                if (shadow) canvas.drawText(ch.toString(), -cw2 / 2f, 0f, shadowPaint)
+                if (strokeW > 0f) canvas.drawText(ch.toString(), -cw2 / 2f, 0f, strokePaint)
+                canvas.drawText(ch.toString(), -cw2 / 2f, 0f, paint)
+                canvas.restore()
+                angle += widths[i] / radius * sign
+            }
+        }
+        canvas.restore()
+    }
+
+    private fun drawStickerItem(canvas: Canvas, item: OverlayItem, w: Int, h: Int, minDim: Float) {
+        val payload = JSONObject(item.payload)
+        val resName = payload.optString("res", "")
+        val resId = AppContext.get().resources.getIdentifier(resName, "drawable", AppContext.get().packageName)
+        if (resId == 0) return
+        val d = androidx.core.content.ContextCompat.getDrawable(AppContext.get(), resId) ?: return
+        val size = (payload.optDouble("size", 0.22) * minDim).toFloat()
+        val side = (size * item.scale).toInt().coerceAtLeast(4)
+        val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        d.setBounds(0, 0, side, side)
+        d.draw(c)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val cx = item.cx * w
+        val cy = item.cy * h
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(item.rotation)
+        canvas.drawBitmap(bmp, -side / 2f, -side / 2f, paint)
+        canvas.restore()
+        bmp.recycle()
+    }
+
+    private fun drawBrushItem(canvas: Canvas, item: OverlayItem, w: Int, h: Int, minDim: Float) {
+        val payload = JSONObject(item.payload)
+        val color = parseColor(payload.optString("color", PicxelColors.AccentHex))
+        val widthN = payload.optDouble("width", 0.02).toFloat()
+        val mode = payload.optString("mode", "solid")
+        val points = payload.optJSONArray("points") ?: return
+        if (points.length() < 2) return
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = widthN * minDim
+            when (mode) {
+                "eraser" -> xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+                "neon" -> {
+                    this.color = color
+                    setShadowLayer(widthN * minDim * 1.6f, 0f, 0f, color)
+                }
+                "soft" -> this.color = withAlpha(color, 0.45f)
+                else -> this.color = color
+            }
+        }
+        val path = Path()
+        var started = false
+        for (i in 0 until points.length()) {
+            val pt = points.optJSONArray(i) ?: continue
+            val x = (pt.optDouble(0, 0.0) * w).toFloat()
+            val y = (pt.optDouble(1, 0.0) * h).toFloat()
+            if (!started) {
+                path.moveTo(x, y)
+                started = true
+            } else {
+                path.lineTo(x, y)
+            }
+        }
+        canvas.drawPath(path, paint)
+    }
+
+    private fun parseColor(hex: String): Int = try {
+        Color.parseColor(hex)
+    } catch (_: Exception) {
+        Color.WHITE
+    }
+
+    private fun withAlpha(color: Int, alpha: Float): Int =
+        ((alpha * 255).toInt() shl 24) or (color and 0x00FFFFFF)
+
+    // ------------------------------------------------------- export
+
+    suspend fun export(context: Context, format: String): Uri? = withContext(Dispatchers.Default) {
+        val src0 = original ?: return@withContext null
+        busy.value = true
+        try {
+            // guard memory: cap the export at EXPORT_MAX_PIXELS
+            val cap = EXPORT_MAX_PIXELS.toFloat()
+            val src = if (src0.width.toLong() * src0.height > EXPORT_MAX_PIXELS) {
+                val s = kotlin.math.sqrt(cap / (src0.width.toFloat() * src0.height))
+                Bitmap.createScaledBitmap(src0, (src0.width * s).toInt(), (src0.height * s).toInt(), true)
+            } else {
+                src0
+            }
+            var bmp = src.copy(Bitmap.Config.ARGB_8888, false)
+            for (op in ops) {
+                val prev = bmp
+                bmp = applyOp(prev, op)
+                if (bmp !== prev) prev.recycle()
+            }
+            val out = bmp.copy(Bitmap.Config.ARGB_8888, true)
+            if (out !== bmp) bmp.recycle()
+            drawOverlays(Canvas(out), overlays, out.width, out.height)
+            val uri = saveBitmapToGallery(context, out, format)
+            out.recycle()
+            uri
+        } finally {
+            busy.value = false
+        }
+    }
+}
+
+/**
+ * Save a bitmap into MediaStore (API 29+) or the legacy public directory.
+ * Top-level so any screen (editor, cutout, collage) can persist results.
+ */
+fun saveBitmapToGallery(context: Context, bmp: Bitmap, format: String): Uri? {
+    val mime = if (format == "png") "image/png" else "image/jpeg"
+    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+    val display = "Picxel_$stamp.${format.lowercase(Locale.US)}"
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, display)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Picxel")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        resolver.openOutputStream(uri)?.use { os ->
+            bmp.compress(
+                if (format == "png") Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,
+                if (format == "png") 100 else 95,
+                os,
+            )
+        }
+        values.clear()
+        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        uri
+    } else {
+        @Suppress("DEPRECATION")
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES + "/Picxel")
+        dir.mkdirs()
+        val f = java.io.File(dir, display)
+        f.outputStream().use { os ->
+            bmp.compress(
+                if (format == "png") Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,
+                if (format == "png") 100 else 95,
+                os,
+            )
+        }
+        android.media.MediaScannerConnection.scanFile(
+            context, arrayOf(f.absolutePath), arrayOf(mime), null,
+        )
+        Uri.fromFile(f)
+    }
+}

@@ -1,0 +1,401 @@
+package com.arwalabs.picxel
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.FloatBuffer
+import java.security.MessageDigest
+
+/**
+ * Catalog of the on-demand heavy models. URLs and expected SHA-256 hashes are
+ * BuildConfig fields so a fork can point them at its own GitHub Releases
+ * without touching engine code; they can also be overridden at runtime via
+ * SharedPreferences keys url_<id> / sha_<id>.
+ */
+data class AiModel(
+    val id: String,
+    val displayName: String,
+    val fileName: String,
+    val defaultUrl: String,
+    val expectedSha256: String,
+    val sizeBytes: Long,
+    val inputSize: Int,
+    val normalizeMean: FloatArray,
+    val normalizeStd: FloatArray,
+    val applySigmoid: Boolean,
+    val description: String,
+)
+
+object AiModels {
+    /** U2-Netp — 4.7 MB general salient-object matting, input 320x320. */
+    val BG_FAST = AiModel(
+        id = "bg_fast",
+        displayName = "Fast (U2-Netp)",
+        fileName = "u2netp.onnx",
+        defaultUrl = BuildConfig.MODEL_U2NETP_URL,
+        expectedSha256 = BuildConfig.SHA_U2NETP,
+        sizeBytes = 4_700_000L,
+        inputSize = 320,
+        normalizeMean = floatArrayOf(0.485f, 0.456f, 0.406f),
+        normalizeStd = floatArrayOf(0.229f, 0.224f, 0.225f),
+        applySigmoid = false,
+        description = "4.7 MB - quick subject cutout for composites and sharing",
+    )
+
+    /** BiRefNet-class high-resolution matting — hair/fur/glass-accurate, input 1024x1024. */
+    val BG_ULTRA = AiModel(
+        id = "bg_ultra",
+        displayName = "Ultra (Hair-Accurate)",
+        fileName = "birefnet_general.onnx",
+        defaultUrl = BuildConfig.MODEL_BIREFNET_URL,
+        expectedSha256 = BuildConfig.SHA_BIREFNET,
+        sizeBytes = 900_000_000L,
+        inputSize = 1024,
+        normalizeMean = floatArrayOf(0.5f, 0.5f, 0.5f),
+        normalizeStd = floatArrayOf(1.0f, 1.0f, 1.0f),
+        applySigmoid = false,
+        description = "Up to 900 MB - studio edges: hair strands, fur, glass gaps, jewellery",
+    )
+
+    /** LaMa large-mask inpainting — heavy object removal, 512x512 tiles. */
+    val OBJ_LAMA = AiModel(
+        id = "obj_lama",
+        displayName = "LaMa Object Removal",
+        fileName = "lama_fp32.onnx",
+        defaultUrl = BuildConfig.MODEL_LAMA_URL,
+        expectedSha256 = BuildConfig.SHA_LAMA,
+        sizeBytes = 205_000_000L,
+        inputSize = 512,
+        normalizeMean = floatArrayOf(0.0f, 0.0f, 0.0f),
+        normalizeStd = floatArrayOf(1.0f, 1.0f, 1.0f),
+        applySigmoid = false,
+        description = "205 MB - seamless removal of people, text and large objects",
+    )
+
+    /** Real-ESRGAN compact upscaler x2, 256x256 tiles. */
+    val UPSCALE = AiModel(
+        id = "upscale",
+        displayName = "Real-ESRGAN x2",
+        fileName = "realesrgan_x2.onnx",
+        defaultUrl = BuildConfig.MODEL_REALESRGAN_URL,
+        expectedSha256 = BuildConfig.SHA_REALESRGAN,
+        sizeBytes = 65_000_000L,
+        inputSize = 256,
+        normalizeMean = floatArrayOf(0.0f, 0.0f, 0.0f),
+        normalizeStd = floatArrayOf(1.0f, 1.0f, 1.0f),
+        applySigmoid = false,
+        description = "65 MB - AI enhance: denoise + upscale x2 on tiles",
+    )
+
+    val ALL = listOf(BG_FAST, BG_ULTRA, OBJ_LAMA, UPSCALE)
+
+    fun byId(id: String): AiModel = ALL.first { it.id == id }
+}
+
+/** Shared ONNX session plumbing (NNAPI with CPU fallback, session cache). */
+object OrtRuntime {
+
+    @Volatile
+    private var env: OrtEnvironment? = null
+
+    private data class Cached(val key: String, val session: OrtSession)
+
+    private val cache = HashMap<String, Cached>()
+
+    fun environment(): OrtEnvironment = env ?: OrtEnvironment.getEnvironment().also { env = it }
+
+    /** Open (or reuse) a session for a downloaded model file. */
+    fun sessionFor(model: AiModel): OrtSession {
+        val f = modelFile(model)
+        val key = "${model.id}:${f.lastModified()}:${f.length()}"
+        synchronized(cache) {
+            cache[model.id]?.let { cached ->
+                if (cached.key == key) return cached.session
+                runCatching { cached.session.close() }
+                cache.remove(model.id)
+            }
+            val session = create(f)
+            cache[model.id] = Cached(key, session)
+            return session
+        }
+    }
+
+    fun closeAll() {
+        synchronized(cache) {
+            cache.values.forEach { runCatching { it.session.close() } }
+            cache.clear()
+        }
+    }
+
+    private fun create(f: File): OrtSession {
+        var session: OrtSession? = null
+        try {
+            val so = OrtSession.SessionOptions()
+            try {
+                so.addNnapi()
+            } catch (_: Throwable) {
+            }
+            session = try {
+                environment().createSession(f.absolutePath, so)
+            } catch (e: Throwable) {
+                runCatching { so.close() }
+                val cpu = OrtSession.SessionOptions()
+                try {
+                    cpu.addIntraOpNumThreads(4)
+                } catch (_: Throwable) {
+                }
+                val s = environment().createSession(f.absolutePath, cpu)
+                cpu.close()
+                s
+            }
+            so.close()
+        } catch (e: Throwable) {
+            if (session == null) {
+                val cpu = OrtSession.SessionOptions()
+                session = environment().createSession(f.absolutePath, cpu)
+                cpu.close()
+            }
+        }
+        return requireNotNull(session) { "unable to create ORT session for ${f.name}" }
+    }
+
+    private fun modelFile(model: AiModel): File {
+        val f = File(File(AppContext.get().filesDir, "models").apply { mkdirs() }, model.fileName)
+        require(f.exists()) { "model ${model.fileName} not downloaded yet" }
+        return f
+    }
+
+    /** Run an NCHW float tensor and read back the first output as floats. */
+    fun runFirstOutput(session: OrtSession, inputs: Map<String, FloatArray>, inShapes: Map<String, LongArray>): FloatArray {
+        val tensors = HashMap<String, OnnxTensor>()
+        try {
+            for ((name, data) in inputs) {
+                tensors[name] = OnnxTensor.createTensor(environment(), FloatBuffer.wrap(data), inShapes.getValue(name))
+            }
+            val results = session.run(tensors)
+            try {
+                val out = results.get(0) as OnnxTensor
+                val fb = out.floatBuffer
+                val arr = FloatArray(fb.remaining())
+                fb.get(arr)
+                return arr
+            } finally {
+                results.close()
+            }
+        } finally {
+            tensors.values.forEach { runCatching { it.close() } }
+        }
+    }
+}
+
+/**
+ * Downloads, verifies (SHA-256) and caches ONNX models in app-private
+ * storage. 100% offline once a model is downloaded.
+ */
+class AiModelManager(private val context: Context) {
+
+    private val prefs = context.getSharedPreferences("picxel_models", Context.MODE_PRIVATE)
+    private val dir: File
+        get() = File(context.filesDir, "models").apply { mkdirs() }
+
+    fun resolvedUrl(model: AiModel): String =
+        prefs.getString("url_${model.id}", model.defaultUrl) ?: model.defaultUrl
+
+    fun expectedSha(model: AiModel): String =
+        prefs.getString("sha_${model.id}", model.expectedSha256) ?: ""
+
+    fun setOverrideUrl(model: AiModel, url: String) {
+        prefs.edit().putString("url_${model.id}", url).apply()
+    }
+
+    fun setOverrideSha(model: AiModel, sha: String) {
+        prefs.edit().putString("sha_${model.id}", sha).apply()
+    }
+
+    fun file(model: AiModel): File = File(dir, model.fileName)
+
+    fun isDownloaded(model: AiModel): Boolean = file(model).let { it.exists() && it.length() > 1024 }
+
+    fun deleteModel(model: AiModel) {
+        file(model).delete()
+    }
+
+    suspend fun ensureDownloaded(
+        model: AiModel,
+        onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+    ): File = withContext(Dispatchers.IO) {
+        val dest = file(model)
+        if (isDownloaded(model)) return@withContext dest
+        dir.mkdirs()
+        val tmp = File(dir, model.fileName + ".part")
+        try {
+            val conn = (URL(resolvedUrl(model)).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 120_000
+                instanceFollowRedirects = true
+            }
+            conn.connect()
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code for ${resolvedUrl(model)}")
+            val total = conn.contentLengthLong.takeIf { it > 0 } ?: model.sizeBytes
+            conn.inputStream.use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    var read = 0L
+                    var lastReport = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        read += n
+                        if (read - lastReport > 512 * 1024) {
+                            lastReport = read
+                            onProgress(read, total)
+                        }
+                    }
+                    onProgress(read, total)
+                }
+            }
+            if (tmp.length() < 1024) throw IOException("downloaded file too small: ${tmp.length()} bytes")
+            val expected = expectedSha(model)
+            if (expected.isNotBlank()) {
+                val actual = sha256(tmp)
+                if (!actual.equals(expected, ignoreCase = true)) {
+                    throw IOException("SHA-256 mismatch: expected $expected, got $actual")
+                }
+            }
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+        dest
+    }
+
+    private fun sha256(f: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        FileInputStream(f).use { fis ->
+            val buf = ByteArray(1 shl 20)
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+}
+
+/** Real-ESRGAN tiled x2 upscale engine (AI Enhance tool, tile 256 -> 512). */
+class UpscaleEngine(context: Context) {
+
+    private val manager = AiModelManager(context)
+
+    suspend fun upscaleX2(src: Bitmap, onProgress: (Int) -> Unit = {}): Bitmap =
+        withContext(Dispatchers.Default) {
+            val model = AiModels.UPSCALE
+            manager.ensureDownloaded(model) { d, t ->
+                onProgress(if (t > 0) ((d * 100) / t).toInt().coerceIn(0, 98) else 0)
+            }
+            val session = OrtRuntime.sessionFor(model)
+            val S = model.inputSize
+            val inShape = longArrayOf(1, 3, S.toLong(), S.toLong())
+            val w = src.width
+            val h = src.height
+            val outW = w * 2
+            val outH = h * 2
+            val result = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(result)
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+
+            val step = S - 32        // core advance: 224 source px, 16 px overlap
+            val positionsX = buildList {
+                var x = 0
+                while (x < w) {
+                    add(x); x += step
+                }
+            }
+            val positionsY = buildList {
+                var y = 0
+                while (y < h) {
+                    add(y); y += step
+                }
+            }
+            val total = positionsX.size * positionsY.size
+            var done = 0
+
+            val tileBmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
+            val tileCanvas = Canvas(tileBmp)
+            val inp = FloatArray(3 * S * S)
+            val outBmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
+            val outPx = IntArray(S * S)
+            val inputName = session.inputNames.first()
+
+            for (y in positionsY) {
+                for (x in positionsX) {
+                    done++
+                    val x1 = (x + step).coerceAtMost(w)
+                    val y1 = (y + step).coerceAtMost(h)
+                    val tw = x1 - x
+                    val th = y1 - y
+                    if (tw <= 0 || th <= 0) continue
+                    // draw source tile top-left into the S x S tile; pixels beyond
+                    // the real content stay black and are never blitted back
+                    tileCanvas.drawColor(android.graphics.Color.BLACK)
+                    val crop = Bitmap.createBitmap(src, x, y, tw, th)
+                    tileCanvas.drawBitmap(crop, 0f, 0f, paint)
+                    crop.recycle()
+                    val px = IntArray(S * S)
+                    tileBmp.getPixels(px, 0, S, 0, 0, S, S)
+                    for (i in 0 until S * S) {
+                        val p = px[i]
+                        inp[i] = (p shr 16 and 0xFF) / 255f
+                        inp[S * S + i] = (p shr 8 and 0xFF) / 255f
+                        inp[2 * S * S + i] = (p and 0xFF) / 255f
+                    }
+                    val map = OrtRuntime.runFirstOutput(session, mapOf(inputName to inp), mapOf(inputName to inShape))
+                    val plane = S * S
+                    for (i in 0 until plane) {
+                        val r = (map[i] * 255f).coerceIn(0f, 255f).toInt()
+                        val g = (map[plane + i] * 255f).coerceIn(0f, 255f).toInt()
+                        val b = (map[2 * plane + i] * 255f).coerceIn(0f, 255f).toInt()
+                        outPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                    outBmp.setPixels(outPx, 0, S, 0, 0, S, S)
+                    // blit the real region (2*tw x 2*th from tile origin),
+                    // trimming 32 output px of overlap except at tile borders
+                    val leftTrim = if (x == 0) 0 else 32
+                    val topTrim = if (y == 0) 0 else 32
+                    val srcW = (tw * 2 - leftTrim).coerceAtMost(S * 2)
+                    val srcH = (th * 2 - topTrim).coerceAtMost(S * 2)
+                    if (srcW > 0 && srcH > 0) {
+                        canvas.drawBitmap(
+                            outBmp,
+                            android.graphics.Rect(leftTrim, topTrim, leftTrim + srcW, topTrim + srcH),
+                            android.graphics.Rect(x * 2 + leftTrim, y * 2 + topTrim, x * 2 + leftTrim + srcW, y * 2 + topTrim + srcH),
+                            paint,
+                        )
+                    }
+                    onProgress(((done * 98L) / total.coerceAtLeast(1)).toInt().coerceIn(0, 98))
+                }
+            }
+            tileBmp.recycle()
+            outBmp.recycle()
+            onProgress(100)
+            result
+        }
+}

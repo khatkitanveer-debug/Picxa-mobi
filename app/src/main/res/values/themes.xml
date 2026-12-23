@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.Picxel" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/picxel_background</item>
+        <item name="android:statusBarColor">@color/picxel_background</item>
+        <item name="android:navigationBarColor">@color/picxel_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

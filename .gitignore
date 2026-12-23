@@ -1,0 +1,23 @@
+# Android / Gradle
+*.iml
+.gradle/
+local.properties
+.idea/
+.DS_Store
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Rust
+rust_core/target/
+**/*.rs.bk
+
+# Model artifacts (never commit weights)
+*.onnx
+models/
+
+# Keystores
+*.keystore
+*.jks
