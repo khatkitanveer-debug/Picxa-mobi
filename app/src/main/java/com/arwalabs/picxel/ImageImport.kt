@@ -88,8 +88,11 @@ object ImageImport {
             }
 
             // 2. EXIF orientation (read from the temp file before decoding).
+            //    androidx.exifinterface has no static fromFile(); the String
+            //    constructor reads EXIF from the filesystem path. IOException
+            //    (missing/unreadable file) is caught below — EXIF is optional.
             val orientation: Int = try {
-                ExifInterface.fromFile(tmp).getAttributeInt(
+                ExifInterface(tmp.absolutePath).getAttributeInt(
                     ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL,
                 )
             } catch (_: Throwable) {
