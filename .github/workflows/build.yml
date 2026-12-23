@@ -80,29 +80,53 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Decode release keystore (optional secret)
+      - name: Compute consistent app version for APK + OTA
+        run: |
+          CODE="${GITHUB_RUN_NUMBER:-1}"
+          NAME="1.0.${CODE}"
+          echo "APP_VERSION_CODE=${CODE}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=${NAME}" >> "$GITHUB_ENV"
+          echo "Using versionCode=${CODE} versionName=${NAME}"
+
+      - name: Decode persistent signing keystore (secret)
         id: keystore
         env:
           PICXEL_KEYSTORE_BASE64: ${{ secrets.PICXEL_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$PICXEL_KEYSTORE_BASE64" ]; then
-            echo "$PICXEL_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/picxel.keystore"
-            echo "PICXEL_KEYSTORE=$RUNNER_TEMP/picxel.keystore" >> "$GITHUB_ENV"
-            echo "keystore=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "keystore=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build release APK (signed when keystore secret exists)
-        if: steps.keystore.outputs.keystore == 'true'
-        env:
           PICXEL_KEYSTORE_PASSWORD: ${{ secrets.PICXEL_KEYSTORE_PASSWORD }}
           PICXEL_KEY_ALIAS: ${{ secrets.PICXEL_KEY_ALIAS }}
           PICXEL_KEY_PASSWORD: ${{ secrets.PICXEL_KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon --stacktrace
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KS_B64="${PICXEL_KEYSTORE_BASE64:-$KEYSTORE_BASE64}"
+          KS_PASS="${PICXEL_KEYSTORE_PASSWORD:-$KEYSTORE_PASSWORD}"
+          KS_ALIAS="${PICXEL_KEY_ALIAS:-$KEY_ALIAS}"
+          KS_KEY_PASS="${PICXEL_KEY_PASSWORD:-$KEY_PASSWORD}"
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KS_ALIAS" ] && [ -n "$KS_KEY_PASS" ]; then
+            printf '%s' "$KS_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/picxel.keystore"
+            if [ ! -s "$RUNNER_TEMP/picxel.keystore" ]; then
+              echo "::error::Decoded keystore file is empty — check KEYSTORE_BASE64 / PICXEL_KEYSTORE_BASE64 secret."
+              exit 1
+            fi
+            echo "PICXEL_KEYSTORE=$RUNNER_TEMP/picxel.keystore" >> "$GITHUB_ENV"
+            echo "PICXEL_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "PICXEL_KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
+            echo "PICXEL_KEY_PASSWORD=$KS_KEY_PASS" >> "$GITHUB_ENV"
+            echo "keystore=true" >> "$GITHUB_OUTPUT"
+            echo "Persistent keystore loaded — both release and debug APKs will share the same signature."
+          else
+            echo "keystore=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No persistent keystore secrets found (PICXEL_KEYSTORE_BASE64/PICXEL_KEYSTORE_PASSWORD/PICXEL_KEY_ALIAS/PICXEL_KEY_PASSWORD or KEYSTORE_BASE64/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD). Debug APK will use an ephemeral runner keystore, so in-place updates WILL fail with signature mismatch until secrets are added."
+          fi
 
-      - name: Build debug APK (always, installable out of the box)
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Build release APK (signed with persistent keystore)
+        if: steps.keystore.outputs.keystore == 'true'
+        run: gradle assembleRelease -PversionCode="$APP_VERSION_CODE" -PversionName="$APP_VERSION_NAME" --no-daemon --stacktrace
+
+      - name: Build debug APK (always, same persistent signature when secret exists)
+        run: gradle assembleDebug -PversionCode="$APP_VERSION_CODE" -PversionName="$APP_VERSION_NAME" --no-daemon --stacktrace
 
       - name: Collect APK paths
         id: apks
@@ -124,23 +148,23 @@ jobs:
           fi
           cp "$APK" Picxel-latest.apk
           SHA="$(sha256sum Picxel-latest.apk | cut -d' ' -f1)"
-          CODE="${GITHUB_RUN_NUMBER:-1}"
-          NAME="1.0.${GITHUB_RUN_NUMBER:-1}"
-          CHANGELOG="$(git log -1 --pretty=%s | tr -d '"' | head -c 300)"
-          cat > version.json <<EOF
-          {
-            "versionCode": ${CODE},
-            "versionName": "${NAME}",
-            "apkUrl": "https://github.com/khatkitanveer-debug/Picxa-mobi/releases/download/latest/Picxel-latest.apk",
-            "sha256": "${SHA}",
-            "changelog": "${CHANGELOG}"
-          }
-          EOF
+          CODE="${APP_VERSION_CODE}"
+          NAME="${APP_VERSION_NAME}"
+          CHANGELOG="$(git log -1 --pretty=%s | head -c 300)"
+          jq -n \
+            --argjson versionCode "$CODE" \
+            --arg versionName "$NAME" \
+            --arg apkUrl "https://github.com/khatkitanveer-debug/Picxa-mobi/releases/download/latest/Picxel-latest.apk" \
+            --arg sha256 "$SHA" \
+            --arg changelog "$CHANGELOG" \
+            '{versionCode: $versionCode, versionName: $versionName, apkUrl: $apkUrl, sha256: $sha256, changelog: $changelog}' \
+            > version.json
           cat version.json
           if gh release view latest >/dev/null 2>&1; then
-            gh release delete latest --yes
+            gh release delete latest --cleanup-tag --yes
           fi
           gh release create latest Picxel-latest.apk version.json \
+            --target "$GITHUB_SHA" \
             --title "Picxel ${NAME} (latest)" \
             --notes "${CHANGELOG}" \
             --latest

@@ -17,9 +17,16 @@ android {
         minSdk = 26
         targetSdk = 34
         // OTA pipeline: every CI run gets a monotonically increasing
-        // versionCode so the in-app updater can compare releases.
-        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 1
-        versionName = "1.0.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
+        // versionCode so the in-app updater can compare releases and match
+        // version.json verbatim. Supports -PversionCode/-PversionName or
+        // GITHUB_RUN_NUMBER env var.
+        val resolvedVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull()
+            ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+            ?: 1
+        val resolvedVersionName = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() }
+            ?: "1.0.$resolvedVersionCode"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         // On-demand AI model sources. Point these at your own GitHub Releases
         // (or Hugging Face repos) after forking; SHA-256 left empty means the
@@ -39,9 +46,15 @@ android {
     }
 
     signingConfigs {
-        // Optional release signing via CI secrets (PICXEL_KEYSTORE / aliases).
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+        // Persistent signing via CI secrets (PICXEL_KEYSTORE / aliases).
         val ksPath = System.getenv("PICXEL_KEYSTORE")
-        if (ksPath != null && ksPath.isNotBlank()) {
+        if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
             create("release") {
                 storeFile = file(ksPath)
                 storePassword = System.getenv("PICXEL_KEYSTORE_PASSWORD")
@@ -52,17 +65,24 @@ android {
     }
 
     buildTypes {
+        val persistentReleaseSigning = signingConfigs.findByName("release")
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            val ksPath = System.getenv("PICXEL_KEYSTORE")
-            if (ksPath != null && ksPath.isNotBlank()) {
-                signingConfig = signingConfigs.getByName("release")
+            if (persistentReleaseSigning != null) {
+                signingConfig = persistentReleaseSigning
             }
         }
         debug {
             isMinifyEnabled = false
+            // Keep debug and release signed with the SAME persistent keystore
+            // in CI so in-place OTA updates never fail with signature mismatch.
+            signingConfig = when {
+                persistentReleaseSigning != null -> persistentReleaseSigning
+                file("${rootDir}/debug.keystore").exists() -> signingConfigs.getByName("debugConfig")
+                else -> signingConfigs.getByName("debug")
+            }
         }
     }
 

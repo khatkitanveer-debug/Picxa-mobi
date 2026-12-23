@@ -392,9 +392,9 @@ class UpscaleEngine(context: Context) {
     // ------------------------------------------------------------- AI path
 
     private suspend fun aiTiled(src: Bitmap, model: AiModel, onProgress: (Int) -> Unit): Bitmap {
-        manager.ensureDownloaded(model) { d, t ->
+        manager.ensureDownloaded(model, onProgress = { d, t ->
             onProgress(if (t > 0) ((d * 100) / t).toInt().coerceIn(0, 40) else 0)
-        }
+        })
         val session = OrtRuntime.sessionFor(model)
         val S = model.inputSize
         val inShape = longArrayOf(1, 3, S.toLong(), S.toLong())

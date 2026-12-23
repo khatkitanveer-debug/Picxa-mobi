@@ -15,8 +15,11 @@ import java.nio.ByteBuffer
  */
 object PicxelRustBridge {
 
-    init {
+    val isNativeAvailable: Boolean = try {
         System.loadLibrary("picxel_core")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
     }
 
     // ---------------------------------------------------------- core surface

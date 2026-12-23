@@ -59,9 +59,9 @@ class ModelDownloadController {
         downloading.value = true
         job = scope.launch {
             try {
-                manager.ensureDownloaded(model) { downloaded, total ->
+                manager.ensureDownloaded(model, onProgress = { downloaded, total ->
                     progress.intValue = if (total > 0) ((downloaded * 100) / total).toInt().coerceIn(0, 100) else 0
-                }
+                })
                 downloading.value = false
                 activeModel.value = null
                 doneCb?.invoke()
