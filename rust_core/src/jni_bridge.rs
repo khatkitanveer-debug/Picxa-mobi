@@ -136,6 +136,35 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyAdjust<'lo
     bytes_or_empty(env, r)
 }
 
+// ---------------------------------------------------------- super enhance
+
+fn super_enhance_inner(
+    env: &mut JNIEnv,
+    pixels: &JByteArray,
+    width: jint,
+    height: jint,
+    strength: jint,
+) -> Result<Vec<u8>, String> {
+    let px = read_bytes(env, pixels)?;
+    let mut img = crate::rgba_to_image(&px, width as u32, height as u32)?;
+    crate::enhance::super_enhance(&mut img, strength as f32);
+    Ok(img.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_superEnhance<'local>(
+    env: &mut JNIEnv<'local>,
+    _class: JClass<'local>,
+    pixels: JByteArray<'local>,
+    width: jint,
+    height: jint,
+    strength: jint,
+) -> JByteArray<'local> {
+    let r = catch_unwind(AssertUnwindSafe(|| super_enhance_inner(env, &pixels, width, height, strength)))
+        .unwrap_or_else(|_| Err("panic in superEnhance".into()));
+    bytes_or_empty(env, r)
+}
+
 // ---------------------------------------------------------------- effects
 
 fn apply_effect_inner(

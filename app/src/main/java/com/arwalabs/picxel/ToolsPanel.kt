@@ -722,19 +722,27 @@ private fun CurvesToolPanel(vm: EditorViewModel) {
     }
 }
 
-/** 12-slider adjustment stack. */
+/** Pro light & tone adjustment stack (18 sliders, color-science pipeline). */
 @Composable
 private fun AdjustToolPanel(vm: EditorViewModel) {
     val names = listOf(
-        "exposure", "brightness", "contrast", "clarity", "saturation", "vibrance",
-        "temperature", "tint", "highlights", "shadows", "fill_light", "vignette",
+        "exposure", "brightness", "contrast", "highlights", "shadows", "whites",
+        "blacks", "clarity", "dehaze", "saturation", "vibrance", "temperature",
+        "tint", "fill_light", "vignette", "vignette_radius", "vignette_feather",
+        "vignette_roundness",
+    )
+    val labels = mapOf(
+        "fill_light" to "Fill light",
+        "vignette_radius" to "Vignette radius",
+        "vignette_feather" to "Vignette feather",
+        "vignette_roundness" to "Vignette roundness",
     )
     val values = remember { mutableStateOf(names.associateWith { 0f }) }
 
     Column {
         names.forEach { name ->
             SliderRow(
-                name.replaceFirstChar { it.uppercase() },
+                labels[name] ?: name.replaceFirstChar { it.uppercase() },
                 values.value[name] ?: 0f,
                 -100f..100f,
                 valueText = "%.0f".format(values.value[name] ?: 0f),

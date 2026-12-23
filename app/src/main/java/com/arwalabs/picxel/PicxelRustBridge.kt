@@ -30,6 +30,7 @@ object PicxelRustBridge {
         effectId: String, strength: Int, fade: Int, blend: Int, angle: Float
     ): ByteArray
     external fun autoEnhance(pixels: ByteArray, width: Int, height: Int, strength: Int): ByteArray
+    external fun superEnhance(pixels: ByteArray, width: Int, height: Int, strength: Int): ByteArray
     external fun applyCurves(
         pixels: ByteArray, width: Int, height: Int,
         master: String, r: String, g: String, b: String

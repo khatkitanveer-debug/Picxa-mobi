@@ -300,7 +300,17 @@ class AiModelManager(private val context: Context) {
     }
 }
 
-/** Real-ESRGAN tiled x2 upscale engine (AI Enhance tool, tile 256 -> 512). */
+/**
+ * AI Enhance engine.
+ *
+ *  - Primary: Real-ESRGAN x2 tiled ONNX inference (256px tiles, feathered
+ *    alpha-blended seams so large photos never OOM and seams stay invisible),
+ *    followed by a gentle detail sharpening pass.
+ *  - Instant zero-download fallback: pure-Rust Super-Enhance (adaptive
+ *    bilateral denoise + gray-world white balance + auto tone + micro-contrast
+ *    clarity + detail recovery) plus Lanczos x2, so the tool always delivers
+ *    crisp results immediately offline.
+ */
 class UpscaleEngine(context: Context) {
 
     private val manager = AiModelManager(context)
@@ -308,94 +318,162 @@ class UpscaleEngine(context: Context) {
     suspend fun upscaleX2(src: Bitmap, onProgress: (Int) -> Unit = {}): Bitmap =
         withContext(Dispatchers.Default) {
             val model = AiModels.UPSCALE
-            manager.ensureDownloaded(model) { d, t ->
-                onProgress(if (t > 0) ((d * 100) / t).toInt().coerceIn(0, 98) else 0)
+            if (manager.isDownloaded(model)) {
+                aiTiled(src, model, onProgress)
+            } else {
+                proFallback(src, onProgress)
             }
-            val session = OrtRuntime.sessionFor(model)
-            val S = model.inputSize
-            val inShape = longArrayOf(1, 3, S.toLong(), S.toLong())
-            val w = src.width
-            val h = src.height
-            val outW = w * 2
-            val outH = h * 2
-            val result = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(result)
-            val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-
-            val step = S - 32        // core advance: 224 source px, 16 px overlap
-            val positionsX = buildList {
-                var x = 0
-                while (x < w) {
-                    add(x); x += step
-                }
-            }
-            val positionsY = buildList {
-                var y = 0
-                while (y < h) {
-                    add(y); y += step
-                }
-            }
-            val total = positionsX.size * positionsY.size
-            var done = 0
-
-            val tileBmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
-            val tileCanvas = Canvas(tileBmp)
-            val inp = FloatArray(3 * S * S)
-            val outBmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
-            val outPx = IntArray(S * S)
-            val inputName = session.inputNames.first()
-
-            for (y in positionsY) {
-                for (x in positionsX) {
-                    done++
-                    val x1 = (x + step).coerceAtMost(w)
-                    val y1 = (y + step).coerceAtMost(h)
-                    val tw = x1 - x
-                    val th = y1 - y
-                    if (tw <= 0 || th <= 0) continue
-                    // draw source tile top-left into the S x S tile; pixels beyond
-                    // the real content stay black and are never blitted back
-                    tileCanvas.drawColor(android.graphics.Color.BLACK)
-                    val crop = Bitmap.createBitmap(src, x, y, tw, th)
-                    tileCanvas.drawBitmap(crop, 0f, 0f, paint)
-                    crop.recycle()
-                    val px = IntArray(S * S)
-                    tileBmp.getPixels(px, 0, S, 0, 0, S, S)
-                    for (i in 0 until S * S) {
-                        val p = px[i]
-                        inp[i] = (p shr 16 and 0xFF) / 255f
-                        inp[S * S + i] = (p shr 8 and 0xFF) / 255f
-                        inp[2 * S * S + i] = (p and 0xFF) / 255f
-                    }
-                    val map = OrtRuntime.runFirstOutput(session, mapOf(inputName to inp), mapOf(inputName to inShape))
-                    val plane = S * S
-                    for (i in 0 until plane) {
-                        val r = (map[i] * 255f).coerceIn(0f, 255f).toInt()
-                        val g = (map[plane + i] * 255f).coerceIn(0f, 255f).toInt()
-                        val b = (map[2 * plane + i] * 255f).coerceIn(0f, 255f).toInt()
-                        outPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                    }
-                    outBmp.setPixels(outPx, 0, S, 0, 0, S, S)
-                    // blit the real region (2*tw x 2*th from tile origin),
-                    // trimming 32 output px of overlap except at tile borders
-                    val leftTrim = if (x == 0) 0 else 32
-                    val topTrim = if (y == 0) 0 else 32
-                    val srcW = (tw * 2 - leftTrim).coerceAtMost(S * 2)
-                    val srcH = (th * 2 - topTrim).coerceAtMost(S * 2)
-                    if (srcW > 0 && srcH > 0) {
-                        canvas.drawBitmap(
-                            outBmp,
-                            android.graphics.Rect(leftTrim, topTrim, leftTrim + srcW, topTrim + srcH),
-                            android.graphics.Rect(x * 2 + leftTrim, y * 2 + topTrim, x * 2 + leftTrim + srcW, y * 2 + topTrim + srcH),
-                            paint,
-                        )
-                    }
-                    onProgress(((done * 98L) / total.coerceAtLeast(1)).toInt().coerceIn(0, 98))
-                }
-            }
-            tileBmp.recycle()
-            outBmp.recycle()
-            onProgress(100)
-            result
         }
+
+    /** Guard memory: never feed more than 8 MP into the tile loop / Rust pass. */
+    private fun bounded(src: Bitmap, maxPixels: Long): Bitmap {
+        val px = src.width.toLong() * src.height.toLong()
+        return if (px <= maxPixels) src else {
+            val s = kotlin.math.sqrt(maxPixels.toFloat() / px)
+            Bitmap.createScaledBitmap(src, (src.width * s).toInt().coerceAtLeast(16), (src.height * s).toInt().coerceAtLeast(16), true)
+        }
+    }
+
+    // ------------------------------------------------------------- AI path
+
+    private suspend fun aiTiled(src: Bitmap, model: AiModel, onProgress: (Int) -> Unit): Bitmap {
+        manager.ensureDownloaded(model) { d, t ->
+            onProgress(if (t > 0) ((d * 100) / t).toInt().coerceIn(0, 40) else 0)
+        }
+        val session = OrtRuntime.sessionFor(model)
+        val S = model.inputSize
+        val inShape = longArrayOf(1, 3, S.toLong(), S.toLong())
+        val bounded = bounded(src, 8_000_000L)
+        val w = bounded.width
+        val h = bounded.height
+        val outW = w * 2
+        val outH = h * 2
+        val result = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+
+        val step = S - 32        // core advance: 224 source px, 16 px overlap
+        val positionsX = buildList {
+            var x = 0
+            while (x < w) {
+                add(x); x += step
+            }
+        }
+        val positionsY = buildList {
+            var y = 0
+            while (y < h) {
+                add(y); y += step
+            }
+        }
+        val total = positionsX.size * positionsY.size
+        var done = 0
+
+        val tileBmp = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
+        val tileCanvas = Canvas(tileBmp)
+        val inp = FloatArray(3 * S * S)
+        val outBmp = Bitmap.createBitmap(S * 2, S * 2, Bitmap.Config.ARGB_8888).apply { setHasAlpha(true) }
+        val outPx = IntArray(S * 2 * S * 2)
+        val inputName = session.inputNames.first()
+        // feather ramp width in OUTPUT pixels (overlap = 32 source px = 64 out px)
+        val ramp = 64
+
+        for (y in positionsY) {
+            for (x in positionsX) {
+                done++
+                val x1 = (x + step).coerceAtMost(w)
+                val y1 = (y + step).coerceAtMost(h)
+                val tw = x1 - x
+                val th = y1 - y
+                if (tw <= 0 || th <= 0) continue
+                tileCanvas.drawColor(android.graphics.Color.BLACK)
+                val crop = Bitmap.createBitmap(bounded, x, y, tw, th)
+                tileCanvas.drawBitmap(crop, 0f, 0f, paint)
+                crop.recycle()
+                val px = IntArray(S * S)
+                tileBmp.getPixels(px, 0, S, 0, 0, S, S)
+                for (i in 0 until S * S) {
+                    val p = px[i]
+                    inp[i] = (p shr 16 and 0xFF) / 255f
+                    inp[S * S + i] = (p shr 8 and 0xFF) / 255f
+                    inp[2 * S * S + i] = (p and 0xFF) / 255f
+                }
+                val map = OrtRuntime.runFirstOutput(session, mapOf(inputName to inp), mapOf(inputName to inShape))
+                val plane = S * S
+                val plane2 = S * 2
+                for (i in 0 until plane2) {
+                    val r = (map[i] * 255f).coerceIn(0f, 255f).toInt()
+                    val g = (map[plane + i] * 255f).coerceIn(0f, 255f).toInt()
+                    val b = (map[2 * plane + i] * 255f).coerceIn(0f, 255f).toInt()
+                    outPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+                // feather the overlap bands: alpha ramps 0 -> 255 across the
+                // left and top 64 output px so neighbouring tiles blend smoothly
+                for (oy in 0 until plane2) {
+                    val ty = oy / plane2
+                    val tx = oy % plane2
+                    val p = outPx[oy]
+                    var a = (p ushr 24 and 0xFF)
+                    if (x > 0 && tx < ramp) a = (a * tx) / ramp
+                    if (y > 0 && ty < ramp) a = (a * ty) / ramp
+                    outPx[oy] = (a shl 24) or (p and 0x00FFFFFF)
+                }
+                outBmp.setPixels(outPx, 0, plane2, 0, 0, plane2, plane2)
+                // blit the real region (2*tw x 2*th from tile origin); the
+                // feathered alpha handles the seam, no hard trimming
+                val srcW = (tw * 2).coerceAtMost(plane2)
+                val srcH = (th * 2).coerceAtMost(plane2)
+                if (srcW > 0 && srcH > 0) {
+                    canvas.drawBitmap(
+                        outBmp,
+                        android.graphics.Rect(0, 0, srcW, srcH),
+                        android.graphics.Rect(x * 2, y * 2, x * 2 + srcW, y * 2 + srcH),
+                        paint,
+                    )
+                }
+                onProgress(40 + ((done * 55L) / total.coerceAtLeast(1)).toInt().coerceIn(0, 55))
+            }
+        }
+        tileBmp.recycle()
+        outBmp.recycle()
+        if (bounded !== src) bounded.recycle()
+        onProgress(96)
+        val sharpened = PicxelRustBridge.rgbaBytesToBitmap(
+            PicxelRustBridge.applyEffect(result.toRgbaBytes(), outW, outH, "sharpen", 18, 0, 0, 0f),
+            outW, outH,
+        )
+        result.recycle()
+        onProgress(100)
+        return sharpened
+    }
+
+    // ------------------------------------------------------- offline path
+
+    /** Instant pro enhancement + Lanczos x2, no model download required. */
+    private suspend fun proFallback(src: Bitmap, onProgress: (Int) -> Unit): Bitmap {
+        onProgress(5)
+        val bounded = bounded(src, 8_000_000L)
+        val w = bounded.width
+        val h = bounded.height
+        val enhanced = PicxelRustBridge.rgbaBytesToBitmap(
+            PicxelRustBridge.superEnhance(bounded.toRgbaBytes(), w, h, 65),
+            w, h,
+        )
+        if (bounded !== src) bounded.recycle()
+        onProgress(55)
+        val outW = (w * 2).coerceAtMost(8192)
+        val outH = (h * 2).coerceAtMost(8192)
+        val up = PicxelRustBridge.rgbaBytesToBitmap(
+            PicxelRustBridge.resizeImage(enhanced.toRgbaBytes(), w, h, outW, outH),
+            outW, outH,
+        )
+        enhanced.recycle()
+        onProgress(85)
+        val sharp = PicxelRustBridge.rgbaBytesToBitmap(
+            PicxelRustBridge.applyEffect(up.toRgbaBytes(), outW, outH, "sharpen", 20, 0, 0, 0f),
+            outW, outH,
+        )
+        up.recycle()
+        onProgress(100)
+        return sharp
+    }
 }

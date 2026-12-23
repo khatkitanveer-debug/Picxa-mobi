@@ -1,6 +1,23 @@
-// adjust.rs — Non-destructive 12-adjustment tone/color engine.
-// Every value arrives in the -100..100 slider domain and maps to a real
-// photographic transfer; clarity uses large-radius local contrast on luminance.
+// adjust.rs — Pro Light & Tone color-science engine.
+//
+// Display-referred pipeline used by real editors, in execution order:
+//   1. Exposure      — EV-stop gain applied in linear light (sRGB round-trip)
+//   2. Whites/Blacks — endpoint remap (clipping points)
+//   3. Shadows/Highlights — luminance-masked multiplicative recovery
+//      (hue-preserving gains, no additive halos)
+//   4. Brightness / fill light
+//   5. Contrast      — smooth S-curve around mid-gray (tanh shaped)
+//   6. Dehaze        — dark-channel prior atmospheric haze removal
+//   7. Temperature   — Kelvin-style multiplicative WB shift
+//      Tint           — green/magenta multiplicative shift
+//   8. Clarity       — multi-scale (two-band) luminance local contrast
+//      with a dead-zone so flat areas and noise stay untouched
+//   9. Vibrance      — saturation boost weighted by current saturation and
+//      a skin-tone protection mask; Saturation — uniform
+//  10. Vignette      — amount/radius/feather/roundness (p-norm shape)
+//
+// Every slider arrives in the -100..100 domain. Every stage is gated on an
+// epsilon so a fully-zero parameter set is a bit-exact identity pass.
 
 use crate::{clamp_u8, luma, smoothstep, Img};
 use rayon::prelude::*;
@@ -18,8 +35,14 @@ pub struct AdjustParams {
     pub tint: f32,
     pub highlights: f32,
     pub shadows: f32,
+    pub whites: f32,
+    pub blacks: f32,
     pub fill_light: f32,
     pub vignette: f32,
+    pub vignette_radius: f32,
+    pub vignette_feather: f32,
+    pub vignette_roundness: f32,
+    pub dehaze: f32,
 }
 
 impl Default for AdjustParams {
@@ -35,8 +58,14 @@ impl Default for AdjustParams {
             tint: 0.0,
             highlights: 0.0,
             shadows: 0.0,
+            whites: 0.0,
+            blacks: 0.0,
             fill_light: 0.0,
             vignette: 0.0,
+            vignette_radius: 0.0,
+            vignette_feather: 0.0,
+            vignette_roundness: 0.0,
+            dehaze: 0.0,
         }
     }
 }
@@ -47,49 +76,177 @@ impl AdjustParams {
     }
 }
 
-/// Luminance plane blurred for the clarity (local contrast) stage.
-fn clarity_reference(img: &Img, radius: usize) -> Vec<f32> {
+// --------------------------------------------------------------------- LUTs
+
+/// sRGB EOTF: 8-bit display value -> linear light [0,1].
+#[inline]
+fn srgb_to_lin(v: u8) -> f32 {
+    let c = v as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn lin_to_srgb_table() -> Vec<u8> {
+    // 4096-step table over [0,1] linear; accurate to < 0.5/255 of 8-bit.
+    const N: usize = 4096;
+    let mut t = vec![0u8; N + 1];
+    for i in 0..=N {
+        let c = i as f32 / N as f32;
+        let s = if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        t[i] = (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    }
+    t
+}
+
+// -------------------------------------------------------------- tone stages
+
+#[inline]
+fn remap_endpoints(x: f32, in_black: f32, in_white: f32) -> f32 {
+    let span = (in_white - in_black).max(60.0);
+    (x - in_black) * 255.0 / span
+}
+
+/// Smooth symmetric S-curve around 128 (tanh shaped), identity-neutral blend.
+#[inline]
+fn contrast_scurve(x: f32, amount: f32) -> f32 {
+    if amount >= 0.0 {
+        let a = 1.6f32;
+        let n = (x - 128.0) / 128.0;
+        let shaped = 128.0 + 128.0 * (n * a).tanh() / a.tanh();
+        x + (shaped - x) * amount
+    } else {
+        // negative contrast: linear compression toward mid-gray
+        let k = 1.0 - 0.55 * (-amount);
+        128.0 + (x - 128.0) * k
+    }
+}
+
+/// Hue-preserving multiplicative gain masked by luminance band.
+#[inline]
+fn band_gain(r: &mut f32, g: &mut f32, b: &mut f32, gain: f32) {
+    *r *= gain;
+    *g *= gain;
+    *b *= gain;
+}
+
+// -------------------------------------------------------------- dark channel
+
+/// Dark-channel prior haze removal (He et al., single scale, box smoothed).
+fn dehaze_map(img: &Img, amount: f32) -> (Vec<f32>, f32) {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let src = img.as_raw();
-    let mut plane = vec![0.0f32; w * h];
+    let mut dark = vec![255.0f32; w * h];
     for i in 0..w * h {
-        plane[i] = luma(
-            src[i * 4] as f32,
-            src[i * 4 + 1] as f32,
-            src[i * 4 + 2] as f32,
-        );
+        let r = src[i * 4] as f32;
+        let g = src[i * 4 + 1] as f32;
+        let b = src[i * 4 + 2] as f32;
+        dark[i] = r.min(g).min(b);
     }
-    crate::box_blur_f32(&plane, w, h, radius.max(1))
+    let radius = ((w.min(h) as f32) / 50.0).round().clamp(4.0, 40.0) as usize;
+    let blurred = crate::box_blur_f32(&dark, w, h, radius);
+
+    // atmospheric light A: 98th percentile of the blurred dark channel
+    let mut hist = vec![0u32; 256];
+    for v in &blurred {
+        hist[(*v).clamp(0.0, 255.0) as usize] += 1;
+    }
+    let total = (w * h) as u32;
+    let mut acc = 0u32;
+    let mut p98 = 255.0f32;
+    for (bin, cnt) in hist.iter().enumerate() {
+        acc += cnt;
+        if acc as f32 >= 0.98 * total as f32 {
+            p98 = bin as f32;
+            break;
+        }
+    }
+    let a_light = (p98 * 0.92).clamp(40.0, 250.0);
+
+    // transmission t = 1 - omega * dark/A (omega scales with slider)
+    let omega = 0.75 + 0.2 * amount; // stronger slider -> denser haze removed
+    let t0 = 0.125f32;
+    let map = blurred
+        .iter()
+        .map(|v| (1.0 - omega * (*v / a_light)).clamp(t0, 1.0))
+        .collect();
+    (map, a_light)
 }
+
+// ------------------------------------------------------------------ engine
 
 pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
     let (w, h) = (img.width() as usize, img.height() as usize);
-    let exposure_f = 2.0f32.powf(p.exposure / 50.0);
-    let bright_add = p.brightness / 100.0 * 70.0;
-    let contrast_f = 1.0 + p.contrast / 100.0 * 0.9;
-    let sat_f = 1.0 + p.saturation / 100.0;
-    let vib_f = p.vibrance / 100.0;
-    let temp = p.temperature / 100.0 * 45.0;
-    let tint = p.tint / 100.0 * 36.0;
+
+    // ----- stage pre-computation (full-image passes) -----
+    let exposure_f = 2.0f32.powf(p.exposure / 50.0); // -100..100 -> -2..+2 EV
+    let do_exposure = p.exposure.abs() > 0.01;
+    let lin_table = lin_to_srgb_table();
+    let lin_lut: Vec<f32> = (0..256).map(srgb_to_lin).collect();
+
+    let in_black = p.blacks * 0.55;
+    let in_white = 255.0 - p.whites * 0.55;
+    let do_endpoints = p.whites.abs() > 0.01 || p.blacks.abs() > 0.01;
+
     let hl = p.highlights / 100.0;
     let sh = p.shadows / 100.0;
+
+    let bright_add = p.brightness / 100.0 * 70.0;
+    let do_brightness = p.brightness.abs() > 0.01;
     let fill = p.fill_light / 100.0 * 55.0;
-    let vig = p.vignette / 100.0;
-    let clarity = p.clarity / 100.0;
+    let do_fill = p.fill_light.abs() > 0.01;
+    let con = p.contrast / 100.0;
+    let do_contrast = con.abs() > 0.01;
 
-    let (cx, cy) = ((w as f32) / 2.0, (h as f32) / 2.0);
-    let max_d = ((cx * cx + cy * cy).sqrt()).max(1.0);
-
-    let ref_lum: Option<Vec<f32>> = if clarity.abs() > 0.01 {
-        let r = ((w.min(h) as f32) / 24.0).round().max(2.0) as usize;
-        Some(clarity_reference(img, r))
+    let do_dehaze = p.dehaze.abs() > 0.01;
+    let haze = if do_dehaze {
+        Some(dehaze_map(img, (p.dehaze / 100.0).abs()))
     } else {
         None
     };
+    let dehaze_amount = (p.dehaze / 100.0).clamp(-1.0, 1.0);
 
+    let temp = p.temperature / 100.0;
+    let do_temp = temp.abs() > 0.005;
+    let tint = p.tint / 100.0;
+    let do_tint = tint.abs() > 0.005;
+
+    // clarity: two-band local contrast references
+    let clarity = p.clarity / 100.0;
+    let do_clarity = clarity.abs() > 0.01;
+    let (ref_fine, ref_wide): (Option<Vec<f32>>, Option<Vec<f32>>) = if do_clarity {
+        let min_dim = w.min(h) as f32;
+        let rf = crate::box_blur_f32(&luma_plane(img), w, h, ((min_dim / 60.0).round() as usize).max(2));
+        let rw = crate::box_blur_f32(&luma_plane(img), w, h, ((min_dim / 18.0).round() as usize).max(3));
+        (Some(rf), Some(rw))
+    } else {
+        (None, None)
+    };
+
+    let sat_f = 1.0 + p.saturation / 100.0;
+    let do_sat = (sat_f - 1.0).abs() > 0.005;
+    let vib_f = p.vibrance / 100.0;
+    let do_vib = vib_f.abs() > 0.01;
+
+    let vig = p.vignette / 100.0;
+    let do_vig = vig.abs() > 0.01;
+    let vig_start = 0.9 - (p.vignette_radius / 100.0).clamp(0.0, 1.0) * 0.75; // 0.9..0.15
+    let vig_feather = (0.06 + (p.vignette_feather / 100.0).clamp(0.0, 1.0) * 0.75).max(0.02);
+    let p_norm = 2.0 + (p.vignette_roundness / 100.0).clamp(0.0, 1.0) * 2.5; // 2=circle .. 4.5=square-ish
+    let (cx, cy) = ((w as f32) / 2.0, (h as f32) / 2.0);
+    let norm_at = |dx: f32, dy: f32| (dx.abs().powf(p_norm) + dy.abs().powf(p_norm)).powf(1.0 / p_norm);
+    let max_d = norm_at(cx, cy).max(1.0);
+
+    // ----- per-pixel pipeline -----
     let (w_u32, h_u32) = (img.width(), img.height());
     let mut raw = std::mem::replace(img, Img::new(1, 1)).into_raw();
-    let row_len = (w_u32 as usize) * 4;
+    let row_len = w * 4;
     raw.par_chunks_exact_mut(row_len).enumerate().for_each(|(y, row)| {
         for x in 0..w {
             let i = x * 4;
@@ -101,82 +258,147 @@ pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
             let mut g = orig_g;
             let mut b = orig_b;
 
-            // exposure -> brightness -> contrast
-            r *= exposure_f;
-            g *= exposure_f;
-            b *= exposure_f;
-            r += bright_add;
-            g += bright_add;
-            b += bright_add;
-            r = (r - 128.0) * contrast_f + 128.0;
-            g = (g - 128.0) * contrast_f + 128.0;
-            b = (b - 128.0) * contrast_f + 128.0;
+            // 1. exposure in linear light (sRGB round-trip through LUTs)
+            if do_exposure {
+                let lr = lin_lut[row[i] as usize] * exposure_f;
+                let lg = lin_lut[row[i + 1] as usize] * exposure_f;
+                let lb = lin_lut[row[i + 2] as usize] * exposure_f;
+                let n = lin_table.len() - 1;
+                r = lin_table[(lr.clamp(0.0, 1.0) * n as f32) as usize] as f32;
+                g = lin_table[(lg.clamp(0.0, 1.0) * n as f32) as usize] as f32;
+                b = lin_table[(lb.clamp(0.0, 1.0) * n as f32) as usize] as f32;
+            }
 
-            // tone separation: highlights / shadows / fill light
-            let lum = luma(r, g, b) / 255.0;
+            // 2. whites / blacks endpoint remap
+            if do_endpoints {
+                r = remap_endpoints(r, in_black, in_white).clamp(0.0, 255.0);
+                g = remap_endpoints(g, in_black, in_white).clamp(0.0, 255.0);
+                b = remap_endpoints(b, in_black, in_white).clamp(0.0, 255.0);
+            }
+
+            // 3. highlights / shadows: smooth luminance masks, hue-safe gains
+            let lum01 = luma(r, g, b) / 255.0;
             if hl.abs() > 0.01 {
-                let m = smoothstep(0.35, 1.0, lum);
-                let d = hl * m * 70.0;
-                r += d;
-                g += d;
-                b += d;
+                let m = smoothstep(0.4, 1.0, lum01);
+                band_gain(&mut r, &mut g, &mut b, 1.0 + hl * 0.65 * m);
             }
             if sh.abs() > 0.01 {
-                let m = smoothstep(0.65, 0.0, lum);
-                let d = sh * m * 70.0;
-                r += d;
-                g += d;
-                b += d;
+                let m = smoothstep(0.6, 0.0, lum01);
+                band_gain(&mut r, &mut g, &mut b, 1.0 + sh * 0.65 * m);
             }
-            if fill.abs() > 0.01 {
-                let m = (1.0 - lum).powf(1.6);
+
+            // 4. brightness / fill light
+            if do_brightness {
+                r += bright_add;
+                g += bright_add;
+                b += bright_add;
+            }
+            if do_fill {
+                let m = (1.0 - luma(r, g, b) / 255.0).powf(1.6);
                 let d = fill * m;
                 r += d;
                 g += d;
                 b += d;
             }
 
-            // white balance: temperature (amber/blue) + tint (green/magenta)
-            r += temp;
-            b -= temp;
-            g -= tint;
+            // 5. contrast: S-curve around mid-gray
+            if do_contrast {
+                r = contrast_scurve(r, con).clamp(0.0, 255.0);
+                g = contrast_scurve(g, con).clamp(0.0, 255.0);
+                b = contrast_scurve(b, con).clamp(0.0, 255.0);
+            }
 
-            // clarity: unsharp on luminance with large radius (local contrast)
-            if let Some(ref_l) = ref_lum.as_ref() {
-                let lv = ref_l[y * w + x];
-                let detail = orig_lum - lv;
-                let k = clarity * 0.85;
+            // 6. dehaze: dark-channel recovery / fog addition
+            if let Some((ref map, a_light)) = haze {
+                let t = map[y * w + x];
+                let af = a_light;
+                if dehaze_amount > 0.0 {
+                    let k = dehaze_amount;
+                    // blend recovered image J = (I - A(1-t))/t by slider amount
+                    let jr = ((r - af * (1.0 - t)) / t).clamp(0.0, 255.0);
+                    let jg = ((g - af * (1.0 - t)) / t).clamp(0.0, 255.0);
+                    let jb = ((b - af * (1.0 - t)) / t).clamp(0.0, 255.0);
+                    r += (jr - r) * k;
+                    g += (jg - g) * k;
+                    b += (jb - b) * k;
+                } else {
+                    // negative: add haze (atmospheric fog)
+                    let f = (-dehaze_amount) * 0.5;
+                    let hr = af * (1.0 - t);
+                    r += (hr - r) * f;
+                    g += (hr - g) * f;
+                    b += (hr - b) * f;
+                }
+            }
+
+            // 7. white balance: temperature (amber/blue) + tint (green/magenta)
+            if do_temp {
+                r *= 1.0 + temp * 0.28;
+                g *= 1.0 - temp * 0.06;
+                b *= 1.0 - temp * 0.28;
+            }
+            if do_tint {
+                g *= 1.0 - tint * 0.18;
+                r *= 1.0 + tint * 0.09;
+                b *= 1.0 + tint * 0.09;
+            }
+
+            // 8. clarity: two-band local contrast with dead-zone
+            if do_clarity {
+                let lum = orig_lum;
+                let d_fine = lum - ref_fine.as_ref().unwrap()[y * w + x];
+                let d_wide = lum - ref_wide.as_ref().unwrap()[y * w + x];
+                let detail = d_fine * 0.65 + d_wide * 0.35;
+                // dead-zone: ignore tiny (noise-level) differences
+                let dz = smoothstep(2.0, 14.0, detail.abs());
+                let k = clarity * 0.85 * dz;
                 r += detail * k;
                 g += detail * k;
                 b += detail * k;
             }
 
-            // saturation / vibrance
+            // 9. color: skin-protecting vibrance + saturation
             let gray = luma(r, g, b);
-            if sat_f != 1.0 {
+            if do_sat {
                 r = gray + (r - gray) * sat_f;
                 g = gray + (g - gray) * sat_f;
                 b = gray + (b - gray) * sat_f;
             }
-            if vib_f.abs() > 0.01 {
+            if do_vib {
                 let mx = r.max(g).max(b);
                 let mn = r.min(g).min(b);
                 let cur_sat = ((mx - mn) / 255.0).clamp(0.0, 1.0);
-                let boost = 1.0 + vib_f * (1.0 - cur_sat) * 0.9;
+                // skin-tone protection: warm hue, r dominant, moderate saturation
+                let skin = if r > 95.0 && g > 40.0 && b > 20.0 && r > g && r > b
+                    && (r - g.min(b)) > 15.0 && cur_sat < 0.6
+                {
+                    1.0f32
+                } else {
+                    0.0
+                };
+                let boost = 1.0 + vib_f * (1.0 - cur_sat) * 0.9 * (1.0 - 0.65 * skin);
                 r = gray + (r - gray) * boost;
                 g = gray + (g - gray) * boost;
                 b = gray + (b - gray) * boost;
             }
 
-            // vignette: radial falloff from center
-            if vig.abs() > 0.01 {
+            // 10. vignette: p-norm shape, radius + feather control
+            if do_vig {
                 let dx = (x as f32 - cx) / max_d;
                 let dy = (y as f32 - cy) / max_d;
-                let d = (dx * dx + dy * dy).sqrt();
-                let fall = 1.0 - vig * smoothstep(0.35, 1.0, d).powf(1.4);
-                r *= fall;
-                g *= fall;
-                b *= fall;
+                let d = norm_at(dx, dy);
+                let mask = smoothstep(vig_start, (vig_start + vig_feather).min(1.2), d);
+                if vig > 0.0 {
+                    let fall = 1.0 - vig * mask.powf(1.4);
+                    r *= fall;
+                    g *= fall;
+                    b *= fall;
+                } else {
+                    let lift = (-vig) * mask.powf(1.4) * 0.55 * 255.0;
+                    r += lift;
+                    g += lift;
+                    b += lift;
+                }
             }
 
             row[i] = clamp_u8(r);
@@ -185,6 +407,17 @@ pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
         }
     });
     *img = Img::from_raw(w_u32, h_u32, raw).expect("pixel buffer size preserved");
+}
+
+/// Luminance plane of an RGBA image (0..255 floats).
+fn luma_plane(img: &Img) -> Vec<f32> {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let src = img.as_raw();
+    let mut plane = vec![0.0f32; w * h];
+    for i in 0..w * h {
+        plane[i] = luma(src[i * 4] as f32, src[i * 4 + 1] as f32, src[i * 4 + 2] as f32);
+    }
+    plane
 }
 
 #[cfg(test)]
@@ -212,5 +445,65 @@ mod tests {
         assert_eq!(p.contrast, 20.0);
         assert_eq!(p.vignette, -30.0);
         assert!(AdjustParams::from_json("bad").is_err());
+    }
+
+    #[test]
+    fn test_new_params_parse_and_identity() {
+        let p = AdjustParams::from_json(
+            r#"{"whites": 40, "blacks": -20, "dehaze": 35, "vignette_radius": 50,
+                "vignette_feather": 60, "vignette_roundness": 30}"#,
+        )
+        .unwrap();
+        assert_eq!(p.whites, 40.0);
+        assert_eq!(p.dehaze, 35.0);
+        // all-zero with new fields only -> identity
+        let buf = vec![137u8; 8 * 8 * 4];
+        let mut img = crate::rgba_to_image(&buf, 8, 8).unwrap();
+        apply_adjust(&mut img, &AdjustParams::from_json("{}").unwrap());
+        assert_eq!(img.get_pixel(3, 3).0[0], 137);
+    }
+
+    #[test]
+    fn test_dehaze_increases_local_contrast() {
+        // synthetic fog: gradient + white veil
+        let w = 32usize;
+        let h = 32usize;
+        let mut buf = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let v = (x * 255 / w) as u8;
+                let veiled = (v as f32 * 0.35 + 200.0 * 0.65) as u8;
+                let i = (y * w + x) * 4;
+                buf[i] = veiled;
+                buf[i + 1] = veiled;
+                buf[i + 2] = veiled;
+                buf[i + 3] = 255;
+            }
+        }
+        let mut img = crate::rgba_to_image(&buf, w as u32, h as u32).unwrap();
+        let before = img.get_pixel(0, 0).0[0];
+        let after_src = img.get_pixel(w - 1, 0).0[0];
+        let mut p = AdjustParams::default();
+        p.dehaze = 80.0;
+        apply_adjust(&mut img, &p);
+        let dark_after = img.get_pixel(0, 0).0[0];
+        let bright_after = img.get_pixel(w - 1, 0).0[0];
+        assert!(dark_after < before, "dehaze must darken the veiled dark side");
+        assert!(
+            bright_after - dark_after > after_src - before,
+            "dehaze must expand tonal range"
+        );
+    }
+
+    #[test]
+    fn test_whites_blacks_endpoints() {
+        let mut p = AdjustParams::default();
+        p.whites = 100.0;
+        p.blacks = 100.0;
+        let buf = vec![200u8; 4 * 4 * 4];
+        let mut img = crate::rgba_to_image(&buf, 4, 4).unwrap();
+        apply_adjust(&mut img, &p);
+        // 200 with whites=100, blacks=100 -> (200-55)/(255-55-? ) ... must exceed 200
+        assert!(img.get_pixel(1, 1).0[0] > 200);
     }
 }
