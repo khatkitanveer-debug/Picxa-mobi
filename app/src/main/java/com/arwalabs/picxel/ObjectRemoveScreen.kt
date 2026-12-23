@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -141,10 +140,12 @@ fun ObjectRemoveScreen(uri: String, onBack: () -> Unit) {
         error.value = null
         scope.launch {
             try {
-                result.value = engine.remove(src, m, useAi = true) { }
-                // commit: source becomes the result, fresh mask
-                source.value = result.value
-                mask.value = ObjectRemoverEngine.newMask(result.value.width, result.value.height)
+                // engine.remove returns a non-null Bitmap; bind it locally so
+                // width/height reads below need no nullable handling.
+                val removed: Bitmap = engine.remove(src, m, useAi = true) { }
+                result.value = removed
+                source.value = removed
+                mask.value = ObjectRemoverEngine.newMask(removed.width, removed.height)
                 undoStack.clear()
                 redoStack.clear()
             } catch (e: Exception) {

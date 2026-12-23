@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -577,21 +576,25 @@ fun TextStudioScreen(vm: EditorViewModel, onClose: () -> Unit) {
     }
 
     // ------- helpers
-    val selected: OverlayItem? get() = vm.overlays.firstOrNull { it.id == selectedId.value }
+    // Local computed property with a custom getter is not allowed in a
+    // composable body — use a local function so every call site re-resolves
+    // the selected overlay at invocation time.
+    fun selectedOverlay(): OverlayItem? = vm.overlays.firstOrNull { it.id == selectedId.value }
 
     fun currentPayload(): JSONObject {
-        val s = selected
+        val s = selectedOverlay()
         return if (s != null) JSONObject(s.payload) else draftPayload.value
     }
 
     fun pushUndo() {
-        studioUndo.value = (studioUndo.value + vm.overlays.toList()).takeLast(15)
+        // snapshot stack: append the CURRENT overlay list as ONE entry
+        studioUndo.value = (studioUndo.value + listOf(vm.overlays.toList())).takeLast(15)
     }
 
     fun mutatePayload(edit: (JSONObject) -> Unit) {
         val p = currentPayload()
         edit(p)
-        val s = selected
+        val s = selectedOverlay()
         if (s != null) vm.updateOverlay(s.copy(payload = p.toString())) else draftPayload.value = p
         composeTick.value++
     }
@@ -836,7 +839,7 @@ fun TextStudioScreen(vm: EditorViewModel, onClose: () -> Unit) {
             ) {
                 StudioCanvas(
                     bitmap = studioBmp.value,
-                    selected = selected,
+                    selected = selectedOverlay(),
                     onSelect = { nx, ny ->
                         val hit = vm.selectOverlay(nx, ny)
                         selectedId.value = hit?.id
@@ -849,7 +852,7 @@ fun TextStudioScreen(vm: EditorViewModel, onClose: () -> Unit) {
                         composeTick.value++
                     },
                     onTransform = { dnx, dny, zoom, rotDeg ->
-                        val s = selected ?: return@StudioCanvas
+                        val s = selectedOverlay() ?: return@StudioCanvas
                         vm.updateOverlay(
                             s.copy(
                                 cx = (s.cx + dnx).coerceIn(-0.2f, 1.2f),
@@ -885,7 +888,7 @@ fun TextStudioScreen(vm: EditorViewModel, onClose: () -> Unit) {
                         value = inputText.value,
                         onValueChange = {
                             inputText.value = it
-                            if (selected?.kind == "text") {
+                            if (selectedOverlay()?.kind == "text") {
                                 mutatePayload { p -> p.put("text", it) }
                             }
                         },
@@ -1078,9 +1081,9 @@ fun TextStudioScreen(vm: EditorViewModel, onClose: () -> Unit) {
                 }
                 when (bgMode.value) {
                     "wheel" -> {
-                        SliderCell("Hue", wheelH.value, 0f..1f) { wheelH.value = it; composeTick.value++ }
-                        SliderCell("Saturation", wheelS.value, 0f..1f) { wheelS.value = it; composeTick.value++ }
-                        SliderCell("Brightness", wheelB.value, 0f..1f) { wheelB.value = it; composeTick.value++ }
+                        SliderCell("Hue", wheelH.value.toDouble(), 0f..1f) { wheelH.value = it; composeTick.value++ }
+                        SliderCell("Saturation", wheelS.value.toDouble(), 0f..1f) { wheelS.value = it; composeTick.value++ }
+                        SliderCell("Brightness", wheelB.value.toDouble(), 0f..1f) { wheelB.value = it; composeTick.value++ }
                     }
                     "color" -> {
                         Row(Modifier.fillMaxWidth().horizontalScrollRow(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1397,8 +1400,8 @@ private fun StudioCanvas(
     ) {
         if (bitmap != null) {
             val g = geometry(bitmap, canvasW, canvasH)
-            val wDp = with(LocalDensity.current) { g[2].px.toDp() }
-            val hDp = with(LocalDensity.current) { g[3].px.toDp() }
+            val wDp = with(LocalDensity.current) { g[2].toDp() }
+            val hDp = with(LocalDensity.current) { g[3].toDp() }
             Image(
                 bitmap = bitmap.asImageBitmap(),
                 contentDescription = null,
@@ -1511,9 +1514,10 @@ private fun ColorRow(label: String, current: String, onChange: (String) -> Unit)
     }
 }
 
-private fun parseColorSafe(hex: String): Color = runCatching {
-    Color.parseColor(hex)
-}.getOrDefault(Color.WHITE).let { androidx.compose.ui.graphics.Color(it) }
+private fun parseColorSafe(hex: String): androidx.compose.ui.graphics.Color =
+    runCatching {
+        androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(hex))
+    }.getOrDefault(androidx.compose.ui.graphics.Color.White)
 
 private fun fontPayload(key: String): JSONObject =
     if (key.startsWith("path:")) {

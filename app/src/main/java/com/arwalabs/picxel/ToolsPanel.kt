@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.Lens
 import androidx.compose.material.icons.filled.MoveUp
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
-import androidx.compose.material.icons.filled.Rate
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Texture
 import androidx.compose.material.icons.filled.Tonality
@@ -90,7 +89,7 @@ val TOOLS = listOf(
     ToolDef("dispersion", "Dispersion", Icons.Filled.Texture),
     ToolDef("clone", "Clone", Icons.Filled.Brush),
     ToolDef("stretch", "Stretch", Icons.Filled.MoveUp),
-    ToolDef("motion", "Motion", Icons.Filled.Rate),
+    ToolDef("motion", "Motion", Icons.Filled.Transform),
     ToolDef("selection", "Selection", Icons.Filled.Build),
     ToolDef("curves", "Curves", Icons.Filled.Tonality),
     ToolDef("adjust", "Adjust", Icons.Filled.Tune),

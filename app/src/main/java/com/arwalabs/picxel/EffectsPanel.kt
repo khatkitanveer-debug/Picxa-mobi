@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,8 +47,10 @@ fun EffectsPanel(vm: EditorViewModel) {
     val categories = listOf("SIMPLE", "FX", "B&W", "BLUR", "COLORS")
     val category = remember { mutableStateOf("SIMPLE") }
     val selected = remember { mutableStateOf("none") }
-    val strength = remember { mutableFloatStateOf(80) }
-    val fade = remember { mutableFloatStateOf(0) }
+    // EditOp.Effect takes Int strength/fade/blend, so keep them as Int states
+    // and convert only at the SliderRow boundary (which works in Float).
+    val strength = remember { mutableIntStateOf(80) }
+    val fade = remember { mutableIntStateOf(0) }
     val blend = remember { mutableIntStateOf(0) }
 
     val thumbs = remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }

@@ -72,32 +72,6 @@ object PicxelRustBridge {
     // ---------------------------------------------------------- conversions
 
     /**
-     * Bitmap -> straight-alpha RGBA bytes. Handles the premultiplied internal
-     * storage of ARGB_8888 so cutout math stays correct on semi-transparent
-     * pixels; opaque photos pass through with zero extra work.
-     */
-    fun Bitmap.toRgbaBytes(): ByteArray {
-        val size = width * height * 4
-        val buffer = ByteBuffer.allocate(size)
-        copyPixelsToBuffer(buffer)
-        val bytes = buffer.array()
-        if (!hasAlpha || !isPremultiplied) return bytes
-        var i = 0
-        while (i < size) {
-            val a = bytes[i + 3].toInt() and 0xFF
-            if (a == 0) {
-                bytes[i] = 0; bytes[i + 1] = 0; bytes[i + 2] = 0
-            } else if (a < 255) {
-                bytes[i] = (((bytes[i].toInt() and 0xFF) * 255) / a).coerceAtMost(255).toByte()
-                bytes[i + 1] = (((bytes[i + 1].toInt() and 0xFF) * 255) / a).coerceAtMost(255).toByte()
-                bytes[i + 2] = (((bytes[i + 2].toInt() and 0xFF) * 255) / a).coerceAtMost(255).toByte()
-            }
-            i += 4
-        }
-        return bytes
-    }
-
-    /**
      * Straight-alpha RGBA bytes -> Bitmap. When the content has transparency
      * the bytes are premultiplied first because Android bitmaps store
      * premultiplied ARGB_8888; PNG export then un-premultiplies correctly.
@@ -189,4 +163,37 @@ object PicxelRustBridge {
             decoded
         }
     }
+}
+
+/**
+ * Bitmap -> straight-alpha RGBA bytes. Handles the premultiplied internal
+ * storage of ARGB_8888 so cutout math stays correct on semi-transparent
+ * pixels; opaque photos pass through with zero extra work.
+ *
+ * NOTE: deliberately a TOP-LEVEL extension (not a member of the bridge
+ * object) so every file in the package can call `bitmap.toRgbaBytes()`
+ * without needing the bridge receiver in scope.
+ */
+fun Bitmap.toRgbaBytes(): ByteArray {
+    val size = width * height * 4
+    val buffer = ByteBuffer.allocate(size)
+    copyPixelsToBuffer(buffer)
+    val bytes = buffer.array()
+    // Bitmap.hasAlpha() is a method, not a synthetic property: Kotlin only
+    // synthesizes property accessors for get*/is* prefixes, so a bare
+    // `hasAlpha` is a compile error ("Function invocation 'hasAlpha()' expected").
+    if (!hasAlpha() || !isPremultiplied) return bytes
+    var i = 0
+    while (i < size) {
+        val a = bytes[i + 3].toInt() and 0xFF
+        if (a == 0) {
+            bytes[i] = 0; bytes[i + 1] = 0; bytes[i + 2] = 0
+        } else if (a < 255) {
+            bytes[i] = (((bytes[i].toInt() and 0xFF) * 255) / a).coerceAtMost(255).toByte()
+            bytes[i + 1] = (((bytes[i + 1].toInt() and 0xFF) * 255) / a).coerceAtMost(255).toByte()
+            bytes[i + 2] = (((bytes[i + 2].toInt() and 0xFF) * 255) / a).coerceAtMost(255).toByte()
+        }
+        i += 4
+    }
+    return bytes
 }

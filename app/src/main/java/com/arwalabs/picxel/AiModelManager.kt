@@ -152,7 +152,7 @@ object OrtRuntime {
                 runCatching { so.close() }
                 val cpu = OrtSession.SessionOptions()
                 try {
-                    cpu.addIntraOpNumThreads(4)
+                    cpu.setIntraOpNumThreads(4)
                 } catch (_: Throwable) {
                 }
                 val s = environment().createSession(f.absolutePath, cpu)
