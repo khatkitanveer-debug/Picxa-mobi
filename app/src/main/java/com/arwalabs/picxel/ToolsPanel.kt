@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -209,21 +210,22 @@ fun ToolsPanel(vm: EditorViewModel, activeTool: MutableState<String?>, bridge: T
 private fun ToolGrid(onSelect: (String) -> Unit) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(4),
-        modifier = Modifier.fillMaxWidth().height(168.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.fillMaxWidth().height(186.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         items(TOOLS) { tool ->
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .background(PicxelColors.PanelRaised, RoundedCornerShape(12.dp))
+                    .background(PicxelColors.PanelRaised, RoundedCornerShape(14.dp))
+                    .border(1.dp, GlassBorderColor, RoundedCornerShape(14.dp))
                     .clickable { onSelect(tool.id) }
-                    .padding(vertical = 10.dp, horizontal = 2.dp),
+                    .padding(vertical = 12.dp, horizontal = 2.dp),
             ) {
-                Icon(tool.icon, contentDescription = tool.name, tint = PicxelColors.TextPrimary, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.height(4.dp))
-                Text(tool.name, fontSize = 10.sp, color = PicxelColors.TextSecondary, maxLines = 1)
+                Icon(tool.icon, contentDescription = tool.name, tint = PicxelColors.TextPrimary, modifier = Modifier.size(26.dp))
+                Spacer(Modifier.height(6.dp))
+                Text(tool.name, fontSize = 11.sp, color = PicxelColors.TextSecondary, maxLines = 1)
             }
         }
     }

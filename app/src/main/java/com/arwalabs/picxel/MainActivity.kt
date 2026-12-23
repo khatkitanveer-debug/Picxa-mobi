@@ -29,12 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
-import android.net.Uri as Uri0
 
 /**
  * Global application context holder for engines that need resources outside
@@ -58,22 +55,55 @@ class PicxelApp : Application() {
     }
 }
 
+/**
+ * Session store that hands the picked image from the gallery (or an external
+ * SEND/VIEW intent) to the editor without routing it through a nav route
+ * string: content:// URIs contain ':', '/' and '%' which are fragile inside
+ * percent-encoded route arguments (double decoding and mis-segmentation
+ * broke image loading). A process-wide store is loss-free by construction.
+ */
+object PendingImage {
+    @Volatile
+    var uri: Uri? = null
+
+    /** Consume the pending image (read-and-clear) for one editor instance. */
+    fun consume(): Uri? {
+        val u = uri
+        uri = null
+        return u
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val startUri: Uri0? = intent?.data
+        // Incoming SEND/VIEW share: most apps attach the image via EXTRA_STREAM
+        // rather than intent.data — accept both, then route it through the
+        // session store (never through a percent-encoded route argument).
+        val startUri: Uri? = intent?.data ?: incomingStreamUri()
+        if (startUri != null) PendingImage.uri = startUri
         setContent {
             PicxelTheme {
-                PicxelApp(startUri?.toString())
+                PicxelApp(hasIncoming = startUri != null)
             }
+        }
+    }
+
+    private fun incomingStreamUri(): Uri? {
+        val intent = this.intent ?: return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM)
         }
     }
 }
 
 @Composable
-fun PicxelApp(openUri: String? = null) {
+fun PicxelApp(hasIncoming: Boolean = false) {
     val nav = rememberNavController()
-    val startRoute = if (openUri != null) "editor/${Uri.encode(openUri)}" else "gallery"
+    val startRoute = if (hasIncoming) "editor" else "gallery"
 
     // silent OTA check on app start
     LaunchedEffect(Unit) { OtaUpdateManager.checkSilently() }
@@ -83,31 +113,16 @@ fun PicxelApp(openUri: String? = null) {
         NavHost(navController = nav, startDestination = startRoute) {
             composable("gallery") {
                 GalleryScreen(
-                    onEditImage = { uri -> nav.navigate("editor/${Uri.encode(uri.toString())}") },
+                    onEditImage = { uri ->
+                        PendingImage.uri = uri
+                        nav.navigate("editor")
+                    },
                     onCollage = { nav.navigate("collage") },
                 )
             }
-            composable(
-                route = "editor/{uri}",
-                arguments = listOf(navArgument("uri") { type = NavType.StringType }),
-            ) { entry ->
-                val uri = Uri.decode(entry.arguments?.getString("uri") ?: "")
+            composable("editor") {
                 val vm: EditorViewModel = viewModel()
-                EditorScreen(vm = vm, uri = uri, onBack = { nav.popBackStack() })
-            }
-            composable(
-                route = "removebg/{uri}",
-                arguments = listOf(navArgument("uri") { type = NavType.StringType }),
-            ) { entry ->
-                val uri = Uri.decode(entry.arguments?.getString("uri") ?: "")
-                RemoveBgScreen(uri = uri, onBack = { nav.popBackStack() })
-            }
-            composable(
-                route = "objectremove/{uri}",
-                arguments = listOf(navArgument("uri") { type = NavType.StringType }),
-            ) { entry ->
-                val uri = Uri.decode(entry.arguments?.getString("uri") ?: "")
-                ObjectRemoveScreen(uri = uri, onBack = { nav.popBackStack() })
+                EditorScreen(vm = vm, onBack = { nav.popBackStack() })
             }
             composable("collage") {
                 CollageScreen(onBack = { nav.popBackStack() })

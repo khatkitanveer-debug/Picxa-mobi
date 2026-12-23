@@ -1,11 +1,15 @@
 package com.arwalabs.picxel
 
 import android.graphics.Bitmap
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,17 +35,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Effects tab: category chips + live preview thumbnail strip (each thumbnail
- * is rendered through the same Rust engine on a small proxy of the photo)
- * + strength / fade / blend sliders. Tapping an effect previews it live;
- * Apply commits it to the edit graph.
+ * Effects tab: iOS-style glass category pills + live preview thumbnail strip
+ * (each thumbnail is rendered through the same Rust engine on a small proxy
+ * of the photo) + strength / fade / blend sliders. Tapping an effect previews
+ * it live; Apply commits it to the edit graph.
  */
 @Composable
 fun EffectsPanel(vm: EditorViewModel) {
@@ -104,44 +111,25 @@ fun EffectsPanel(vm: EditorViewModel) {
     Column(Modifier.padding(12.dp)) {
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             categories.forEach { c ->
-                FilterChip(
+                GlassCategoryPill(
+                    label = c,
                     selected = category.value == c,
                     onClick = { category.value = c },
-                    label = { Text(c, fontSize = 12.sp) },
                 )
             }
         }
         Spacer(Modifier.height(8.dp))
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(effectsFor(category.value)) { id ->
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.clickable { selected.value = id },
                 ) {
-                    val bmp = thumbs.value[id]
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = effectLabel(id),
-                            modifier = Modifier
-                                .size(64.dp)
-                                .background(
-                                    if (selected.value == id) PicxelColors.Accent else PicxelColors.PanelRaised,
-                                    RoundedCornerShape(10.dp),
-                                )
-                                .padding(2.dp),
-                        )
-                    } else {
-                        Spacer(
-                            Modifier
-                                .size(64.dp)
-                                .background(PicxelColors.PanelRaised, RoundedCornerShape(10.dp)),
-                        )
-                    }
+                    EffectThumb(id = id, bitmap = thumbs.value[id], selected = selected.value == id)
                     Text(
                         effectLabel(id),
                         fontSize = 10.sp,
@@ -177,6 +165,67 @@ fun EffectsPanel(vm: EditorViewModel) {
             }
         } else {
             Text("Tap a thumbnail to preview it live, then Apply.", color = PicxelColors.TextSecondary, fontSize = 11.sp)
+        }
+    }
+}
+
+/** iOS-style glass category pill with an animated accent border when active. */
+@Composable
+private fun GlassCategoryPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) GlassActiveTint else GlassSurfaceColor,
+        label = "pillBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) GlassActiveBorder else GlassBorderColor,
+        label = "pillBorder",
+    )
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) PicxelColors.TextPrimary else PicxelColors.TextSecondary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
+}
+
+/** 64dp live-preview thumbnail with iOS-rounded corners and a glowing
+ *  accent border while selected (placeholder glass card while rendering). */
+@Composable
+private fun EffectThumb(id: String, bitmap: Bitmap?, selected: Boolean) {
+    val shape = RoundedCornerShape(16.dp)
+    val borderColor = if (selected) PicxelColors.Accent else GlassBorderColor
+    val borderWidth = if (selected) 2.dp else 1.dp
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = effectLabel(id),
+            modifier = Modifier
+                .size(64.dp)
+                .border(width = borderWidth, color = borderColor, shape = shape)
+                .clip(shape)
+                .background(PicxelColors.PanelRaised, shape),
+        )
+    } else {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(64.dp)
+                .border(width = borderWidth, color = borderColor, shape = shape)
+                .background(GlassSurfaceColor, shape),
+        ) {
+            Text(
+                effectLabel(id).take(2).uppercase(),
+                fontSize = 10.sp,
+                color = PicxelColors.TextSecondary,
+            )
         }
     }
 }

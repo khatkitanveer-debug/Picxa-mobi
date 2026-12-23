@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
@@ -251,7 +252,9 @@ class EditorViewModel : ViewModel() {
 
     companion object {
         const val PROXY_MAX = 1440
+        const val LOAD_MAX_DIM = 4096
         const val EXPORT_MAX_PIXELS = 30_000_000
+        private const val TAG = "PicxelEditor"
         private var nextOverlayId = 1L
         fun newOverlayId(): Long = nextOverlayId++
     }
@@ -260,22 +263,33 @@ class EditorViewModel : ViewModel() {
 
     fun load(uri: Uri) {
         busy.value = true
+        statusText.value = ""
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val full = PicxelRustBridge.decodeUri(uri, maxDim = 4096)
+                // Safe import: content:// stream -> private temp file -> EXIF
+                // rotation -> mutable ARGB_8888 -> Lanczos cap at LOAD_MAX_DIM.
+                val res = ImageImport.import(AppContext.get(), uri, LOAD_MAX_DIM)
+                val full = res.bitmap
                 if (full == null) {
-                    statusText.value = "Could not open image"
-                    busy.value = false
+                    Log.e(TAG, "import failed (${res.error}) for $uri")
+                    statusText.value = res.error ?: "Could not open image"
                     return@launch
                 }
                 val longSide = max(full.width, full.height)
                 val scale = (PROXY_MAX.toFloat() / longSide).coerceAtMost(1f)
                 val pw = (full.width * scale).toInt().coerceAtLeast(1)
                 val ph = (full.height * scale).toInt().coerceAtLeast(1)
-                val p = if (pw == full.width && ph == full.height) {
-                    full.copy(Bitmap.Config.ARGB_8888, false)
+                // The proxy must never alias `original` (undo recycles proxies)
+                // and must be a mutable ARGB_8888 bitmap for Canvas / Rust reads.
+                var p = if (pw == full.width && ph == full.height) {
+                    full.copy(Bitmap.Config.ARGB_8888, true)
                 } else {
                     Bitmap.createScaledBitmap(full, pw, ph, true)
+                }
+                if (!p.isMutable || p.config != Bitmap.Config.ARGB_8888) {
+                    val m = p.copy(Bitmap.Config.ARGB_8888, true)
+                    if (m !== p) p.recycle()
+                    p = m
                 }
                 original = full
                 proxy.value = p
@@ -287,6 +301,12 @@ class EditorViewModel : ViewModel() {
                 redoStack.clear()
                 refreshFlags()
                 recompose()
+            } catch (e: OutOfMemoryError) {
+                Log.e(TAG, "out of memory loading $uri", e)
+                statusText.value = "Not enough memory to open this photo"
+            } catch (e: Exception) {
+                Log.e(TAG, "unexpected failure loading $uri", e)
+                statusText.value = "Could not open image — ${e.message ?: e.javaClass.simpleName}"
             } finally {
                 busy.value = false
             }

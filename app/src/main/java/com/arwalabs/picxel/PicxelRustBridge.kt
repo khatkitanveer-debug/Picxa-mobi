@@ -1,7 +1,6 @@
 package com.arwalabs.picxel
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import java.nio.ByteBuffer
 
@@ -131,38 +130,17 @@ object PicxelRustBridge {
 
     // ---------------------------------------------------------- decode helpers
 
-    /** Decode a content Uri with bounds checking and a max dimension cap. */
-    fun decodeUri(uri: Uri, maxDim: Int = 1440): Bitmap? {
-        val resolver = AppContext.get().contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: return null
-        var sample = 1
-        var w = bounds.outWidth
-        var h = bounds.outHeight
-        while (w / 2 >= maxDim || h / 2 >= maxDim) {
-            w /= 2; h /= 2; sample *= 2
-        }
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = resolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
-        } ?: return null
-        // refine to exactly maxDim with Lanczos3 in Rust when still bigger
-        val longer = maxOf(decoded.width, decoded.height)
-        return if (longer > maxDim) {
-            val scale = maxDim.toFloat() / longer
-            val tw = (decoded.width * scale).toInt().coerceAtLeast(1)
-            val th = (decoded.height * scale).toInt().coerceAtLeast(1)
-            val refined = resizeImage(decoded.toRgbaBytes(), decoded.width, decoded.height, tw, th)
-            decoded.recycle()
-            rgbaBytesToBitmap(refined, tw, th)
-        } else {
-            decoded
-        }
-    }
+    /**
+     * Decode any image Uri (MediaStore / Photo Picker / SEND intent / file)
+     * safely and cap it at [maxDim]:
+     *  - content:// streams are copied into an app-private temp file first —
+     *    they are NEVER passed as raw paths to BitmapFactory or Rust;
+     *  - EXIF orientation is applied;
+     *  - the result is mutable ARGB_8888.
+     * Returns null on failure; call [ImageImport.import] to get the reason.
+     */
+    fun decodeUri(uri: Uri, maxDim: Int = 1440): Bitmap? =
+        ImageImport.import(AppContext.get(), uri, maxDim).bitmap
 }
 
 /**

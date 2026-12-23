@@ -1,10 +1,11 @@
 package com.arwalabs.picxel
 
 import android.graphics.Bitmap
-import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -23,24 +24,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.Healing
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LayersClear
 import androidx.compose.material.icons.filled.Redo
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,8 +67,11 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -273,16 +282,123 @@ class ToolBridge {
 }
 
 // ---------------------------------------------------------------------------
-// Editor screen: top bar, canvas, 7-tab bottom bar, per-tab panels.
+// iOS-style glass chrome: translucent surfaces, hairline borders, circular
+// top-bar buttons and the floating icon+label bottom bar.
+// ---------------------------------------------------------------------------
+
+// Glass palette: #1E1E1E / #242424 surfaces at subtle alpha over the
+// #121212 canvas, with a 10% white hairline border (iOS dark frosted look).
+val GlassSurfaceColor = Color(0xCC242424)      // raised glass @ 80% alpha
+val GlassSurfaceColorDeep = Color(0xD91E1E1E)  // deep glass @ 85% alpha
+val GlassBorderColor = Color(0x1AFFFFFF)       // hairline border
+val GlassActiveTint = Color(0x33E5397E)        // accent wash for active pills
+val GlassActiveBorder = Color(0x80E5397E)      // glowing accent border
+
+/** 40dp circular translucent icon button used across the editor top bar. */
+@Composable
+fun GlassIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    tint: Color = PicxelColors.TextPrimary,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = GlassSurfaceColor,
+        border = BorderStroke(1.dp, GlassBorderColor),
+        shadowElevation = 4.dp,
+        modifier = Modifier.size(40.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Icon(
+                icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) tint else tint.copy(alpha = 0.35f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+private data class EditorTabDef(val id: String, val label: String, val icon: ImageVector)
+
+private val EDITOR_TABS = listOf(
+    EditorTabDef("tools", "Tools", Icons.Filled.Build),
+    EditorTabDef("effects", "Effects", Icons.Filled.AutoAwesome),
+    EditorTabDef("retouch", "Retouch", Icons.Filled.Healing),
+    EditorTabDef("removebg", "Remove BG", Icons.Filled.LayersClear),
+    EditorTabDef("sticker", "Sticker", Icons.Filled.EmojiEmotions),
+    EditorTabDef("cutout", "Cutout", Icons.Filled.ContentCut),
+    EditorTabDef("text", "Text", Icons.Filled.TextFields),
+)
+
+/** One bottom-bar tab: 25dp icon above an 11sp label inside an animated pill. */
+@Composable
+private fun EditorBottomTab(tab: EditorTabDef, selected: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) GlassActiveTint else Color.Transparent,
+        label = "tabBg",
+    )
+    val borderStrokeColor by animateColorAsState(
+        targetValue = if (selected) GlassActiveBorder else Color.Transparent,
+        label = "tabBorder",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (selected) PicxelColors.Accent else PicxelColors.TextSecondary,
+        label = "tabIcon",
+    )
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = bg,
+        border = if (selected) BorderStroke(1.dp, borderStrokeColor) else null,
+        modifier = Modifier.size(width = 68.dp, height = 56.dp),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Icon(
+                tab.icon,
+                contentDescription = tab.label,
+                tint = iconTint,
+                modifier = Modifier.size(25.dp),
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                tab.label,
+                fontSize = 11.sp,
+                color = if (selected) PicxelColors.TextPrimary else PicxelColors.TextSecondary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Editor screen: glass top bar, canvas, floating glass bottom bar, panels.
 // ---------------------------------------------------------------------------
 
 @Composable
-fun EditorScreen(vm: EditorViewModel, uri: String, onBack: () -> Unit) {
+fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val canvasState = remember { EditorCanvasState() }
     val bridge = remember { ToolBridge() }
 
-    LaunchedEffect(uri) { vm.load(Uri.parse(uri)) }
+    // Load once per editor entry: the picked URI travels through the
+    // PendingImage session store (route strings mangle content:// URIs).
+    LaunchedEffect(Unit) {
+        val picked = PendingImage.consume()
+        if (picked != null) {
+            vm.load(picked)
+        } else if (vm.preview.value == null && vm.statusText.value.isEmpty()) {
+            vm.statusText.value = "No photo selected \u2014 pick one from the gallery"
+        }
+    }
 
     val currentTab = remember { mutableStateOf("tools") }
     val activeTool = remember { mutableStateOf<String?>(null) }
@@ -296,33 +412,42 @@ fun EditorScreen(vm: EditorViewModel, uri: String, onBack: () -> Unit) {
 
     Box(Modifier.fillMaxSize().background(PicxelColors.Background)) {
         Column(Modifier.fillMaxSize()) {
+            // ------------------------------------------------ glass top bar
             Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = PicxelColors.TextPrimary)
-                }
+                GlassIconButton(
+                    icon = Icons.Filled.Close,
+                    contentDescription = "Close",
+                    onClick = onBack,
+                )
                 Text(
                     "Picxel",
                     color = PicxelColors.TextPrimary,
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
-                if (vm.statusText.value.isNotEmpty()) {
-                    Text(vm.statusText.value, color = PicxelColors.TextSecondary, fontSize = 10.sp)
-                }
-                IconButton(onClick = { vm.undo() }, enabled = vm.canUndo.value) {
-                    Icon(Icons.Filled.Undo, contentDescription = "Undo",
-                        tint = if (vm.canUndo.value) PicxelColors.TextPrimary else PicxelColors.TextSecondary)
-                }
-                IconButton(onClick = { vm.redo() }, enabled = vm.canRedo.value) {
-                    Icon(Icons.Filled.Redo, contentDescription = "Redo",
-                        tint = if (vm.canRedo.value) PicxelColors.TextPrimary else PicxelColors.TextSecondary)
-                }
-                IconButton(onClick = { showExportDialog.value = true }, enabled = vm.preview.value != null) {
-                    Icon(Icons.Filled.Check, contentDescription = "Export", tint = PicxelColors.Ok)
-                }
+                GlassIconButton(
+                    icon = Icons.Filled.Undo,
+                    contentDescription = "Undo",
+                    onClick = { vm.undo() },
+                    enabled = vm.canUndo.value,
+                )
+                GlassIconButton(
+                    icon = Icons.Filled.Redo,
+                    contentDescription = "Redo",
+                    onClick = { vm.redo() },
+                    enabled = vm.canRedo.value,
+                )
+                GlassIconButton(
+                    icon = Icons.Filled.Check,
+                    contentDescription = "Export",
+                    onClick = { showExportDialog.value = true },
+                    enabled = vm.preview.value != null,
+                    tint = PicxelColors.Ok,
+                )
             }
 
             // ------------------------------------------------ canvas
@@ -342,21 +467,71 @@ fun EditorScreen(vm: EditorViewModel, uri: String, onBack: () -> Unit) {
                         CircularProgressIndicator(color = PicxelColors.Accent)
                     }
                 }
-                FloatingActionButton(
+                // Status / error pill: its own floating banner so it never
+                // crowds the undo / redo buttons in the top bar.
+                if (vm.statusText.value.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = GlassSurfaceColorDeep,
+                        border = BorderStroke(1.dp, GlassBorderColor),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.Info,
+                                contentDescription = null,
+                                tint = PicxelColors.AccentSoft,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                vm.statusText.value,
+                                color = PicxelColors.TextSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+                // Floating AI pill in the dark glass style.
+                Surface(
                     onClick = {
                         currentTab.value = "tools"
                         activeTool.value = if (activeTool.value == "ai_enhance") null else "ai_enhance"
                     },
-                    containerColor = PicxelColors.Accent,
+                    shape = RoundedCornerShape(24.dp),
+                    color = GlassSurfaceColor,
+                    border = BorderStroke(1.dp, GlassActiveBorder),
+                    shadowElevation = 10.dp,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
                 ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = "AI Enhance")
+                    Row(
+                        Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.AutoAwesome,
+                            contentDescription = "AI Enhance",
+                            tint = PicxelColors.Accent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            "AI",
+                            color = PicxelColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
 
             // ------------------------------------------------ panel area
             Box(Modifier.fillMaxWidth().background(PicxelColors.Panel)) {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+                Column(Modifier.fillMaxWidth().imePadding()) {
                     when (currentTab.value) {
                         "tools" -> ToolsPanel(vm, activeTool, bridge)
                         "effects" -> EffectsPanel(vm)
@@ -379,38 +554,38 @@ fun EditorScreen(vm: EditorViewModel, uri: String, onBack: () -> Unit) {
                 }
             }
 
-            // ------------------------------------------------ bottom tabs
-            Row(
-                Modifier.fillMaxWidth().background(PicxelColors.Background).padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+            // --------------------------------- floating glass bottom bar
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color.Transparent)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                listOf(
-                    "tools" to "Tools",
-                    "effects" to "Effects",
-                    "retouch" to "Retouch",
-                    "removebg" to "Remove BG",
-                    "sticker" to "Sticker",
-                    "cutout" to "Cutout",
-                    "text" to "Text",
-                ).forEach { (id, label) ->
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .background(
-                                if (currentTab.value == id) PicxelColors.PanelRaised else Color.Transparent,
-                                RoundedCornerShape(10.dp),
-                            )
-                            .clickable {
-                                currentTab.value = id
-                                if (id == "text") showTextStudio.value = true
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                Surface(
+                    shape = RoundedCornerShape(30.dp),
+                    color = GlassSurfaceColorDeep,
+                    border = BorderStroke(1.dp, GlassBorderColor),
+                    shadowElevation = 16.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 6.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            label,
-                            color = if (currentTab.value == id) PicxelColors.Accent else PicxelColors.TextPrimary,
-                            fontSize = 11.sp,
-                        )
+                        EDITOR_TABS.forEach { tab ->
+                            EditorBottomTab(
+                                tab = tab,
+                                selected = currentTab.value == tab.id,
+                                onClick = {
+                                    currentTab.value = tab.id
+                                    if (tab.id == "text") showTextStudio.value = true
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -541,10 +716,18 @@ fun QuickRemoveBgPanel(vm: EditorViewModel) {
     }
 }
 
-private val STICKERS = listOf(
-    "sticker_heart", "sticker_star", "sticker_sparkle", "sticker_crown",
-    "sticker_arrow", "sticker_bubble", "sticker_glasses", "sticker_mustache",
-    "sticker_lightning", "sticker_flower",
+/** Sticker tray: resource name paired with its drawable for visual previews. */
+private val STICKER_DEFS = listOf(
+    "sticker_heart" to R.drawable.sticker_heart,
+    "sticker_star" to R.drawable.sticker_star,
+    "sticker_sparkle" to R.drawable.sticker_sparkle,
+    "sticker_crown" to R.drawable.sticker_crown,
+    "sticker_arrow" to R.drawable.sticker_arrow,
+    "sticker_bubble" to R.drawable.sticker_bubble,
+    "sticker_glasses" to R.drawable.sticker_glasses,
+    "sticker_mustache" to R.drawable.sticker_mustache,
+    "sticker_lightning" to R.drawable.sticker_lightning,
+    "sticker_flower" to R.drawable.sticker_flower,
 )
 
 @Composable
@@ -556,22 +739,35 @@ fun StickerPanel(vm: EditorViewModel) {
             fontSize = 11.sp,
         )
         Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            STICKERS.forEach { res ->
-                FilterChip(
-                    selected = false,
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            STICKER_DEFS.forEach { (name, res) ->
+                Surface(
                     onClick = {
                         vm.addOverlay(
                             OverlayItem(
                                 id = EditorViewModel.newOverlayId(),
                                 kind = "sticker",
-                                payload = JSONObject().put("res", res).put("size", 0.22).toString(),
+                                payload = JSONObject().put("res", name).put("size", 0.22).toString(),
                             )
                         )
                     },
-                    label = { Text(res.removePrefix("sticker_"), fontSize = 11.sp) },
-                    modifier = Modifier.padding(end = 6.dp),
-                )
+                    shape = RoundedCornerShape(14.dp),
+                    color = GlassSurfaceColor,
+                    border = BorderStroke(1.dp, GlassBorderColor),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.size(62.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Image(
+                            painter = painterResource(res),
+                            contentDescription = name.removePrefix("sticker_"),
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                }
             }
         }
         if (vm.overlays.isNotEmpty()) {

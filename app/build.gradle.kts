@@ -106,6 +106,9 @@ dependencies {
     // image loading for the gallery grid
     implementation("io.coil-kt:coil-compose:2.6.0")
 
+    // EXIF orientation handling for the image importer
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
+
     // ONNX Runtime with NNAPI execution provider for on-device AI
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.18.0")
 }
