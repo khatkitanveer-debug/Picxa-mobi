@@ -207,6 +207,12 @@ class EditorViewModel : ViewModel() {
     var original: Bitmap? = null
         private set
 
+    /** Source content Uri of the loaded image (project autosave / reopen). */
+    var sourceUri: Uri? = null
+        private set
+
+    fun sourceUriString(): String? = sourceUri?.toString()
+
     /** Working bitmap (proxy resolution). */
     var proxy = mutableStateOf<Bitmap?>(null)
         private set
@@ -273,6 +279,7 @@ class EditorViewModel : ViewModel() {
                 }
                 original = full
                 proxy.value = p
+                sourceUri = uri
                 ops.clear()
                 assets.clear()
                 overlays.clear()
@@ -612,89 +619,35 @@ class EditorViewModel : ViewModel() {
         val minDim = min(w, h).toFloat()
         for (item in items) {
             when (item.kind) {
-                "text" -> drawTextItem(canvas, item, w, h, minDim)
+                "text" -> TextStudioRenderer.drawTextLayer(
+                    canvas, JSONObject(item.payload), item.cx * w, item.cy * h, item.scale, item.rotation, minDim,
+                )
                 "sticker" -> drawStickerItem(canvas, item, w, h, minDim)
                 "brush" -> drawBrushItem(canvas, item, w, h, minDim)
             }
         }
     }
 
-    private fun drawTextItem(canvas: Canvas, item: OverlayItem, w: Int, h: Int, minDim: Float) {
-        val payload = JSONObject(item.payload)
-        val text = payload.optString("text", "")
-        if (text.isEmpty()) return
-        val size = (payload.optDouble("size", 0.08) * minDim).toFloat()
-        val color = parseColor(payload.optString("color", "#FFFFFF"))
-        val strokeW = (payload.optDouble("stroke", 0.0) * minDim).toFloat()
-        val strokeColor = parseColor(payload.optString("strokeColor", "#000000"))
-        val shadow = payload.optBoolean("shadow", true)
-        val curve = payload.optDouble("curve", 0.0).toFloat()
-
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color
-            textSize = size
-            typeface = Typeface.create(payload.optString("font", "sans-serif"), Typeface.NORMAL)
-        }
-        val strokePaint = Paint(paint).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = strokeW
-            this.color = strokeColor
-        }
-        val shadowPaint = Paint(paint).apply {
-            setShadowLayer(size * 0.12f, size * 0.05f, size * 0.08f, 0xB3000000.toInt())
-        }
-        val cx = item.cx * w
-        val cy = item.cy * h
-
-        canvas.save()
-        canvas.translate(cx, cy)
-        canvas.rotate(item.rotation)
-        canvas.scale(item.scale, item.scale)
-
-        if (curve == 0f) {
-            val tw = paint.measureText(text)
-            if (shadow) canvas.drawText(text, -tw / 2f, 0f, shadowPaint)
-            if (strokeW > 0f) canvas.drawText(text, -tw / 2f, 0f, strokePaint)
-            canvas.drawText(text, -tw / 2f, 0f, paint)
-        } else {
-            // arc-curved text: glyphs placed along a circle whose radius keeps
-            // the total arc length roughly equal to the flat text width
-            val sign = if (curve > 0) 1f else -1f
-            val radius = text.length * size * 0.6f / kotlin.math.abs(curve).coerceAtLeast(0.05f)
-            val chars = text.toCharArray()
-            val widths = FloatArray(chars.size)
-            paint.getTextWidths(text, widths)
-            val total = widths.sum()
-            var angle = -(total / radius) / 2f * sign
-            for ((i, ch) in chars.withIndex()) {
-                val half = (widths[i] / radius) / 2f
-                canvas.save()
-                canvas.rotate(Math.toDegrees((angle + half).toDouble()).toFloat())
-                canvas.translate(0f, -radius * sign)
-                canvas.rotate(90f * sign)
-                val cw2 = paint.measureText(ch.toString())
-                if (shadow) canvas.drawText(ch.toString(), -cw2 / 2f, 0f, shadowPaint)
-                if (strokeW > 0f) canvas.drawText(ch.toString(), -cw2 / 2f, 0f, strokePaint)
-                canvas.drawText(ch.toString(), -cw2 / 2f, 0f, paint)
-                canvas.restore()
-                angle += widths[i] / radius * sign
-            }
-        }
-        canvas.restore()
-    }
-
     private fun drawStickerItem(canvas: Canvas, item: OverlayItem, w: Int, h: Int, minDim: Float) {
         val payload = JSONObject(item.payload)
-        val resName = payload.optString("res", "")
-        val resId = AppContext.get().resources.getIdentifier(resName, "drawable", AppContext.get().packageName)
-        if (resId == 0) return
-        val d = androidx.core.content.ContextCompat.getDrawable(AppContext.get(), resId) ?: return
         val size = (payload.optDouble("size", 0.22) * minDim).toFloat()
         val side = (size * item.scale).toInt().coerceAtLeast(4)
-        val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        d.setBounds(0, 0, side, side)
-        d.draw(c)
+        val path = payload.optString("path", "")
+        val bmp: Bitmap
+        if (path.isNotEmpty()) {
+            // imported saved image (PNG logo / sticker from the Text Studio tray)
+            val decoded = TextStudioRenderer.imageFor(path, side) ?: return
+            bmp = decoded
+        } else {
+            val resName = payload.optString("res", "")
+            val resId = AppContext.get().resources.getIdentifier(resName, "drawable", AppContext.get().packageName)
+            if (resId == 0) return
+            val d = androidx.core.content.ContextCompat.getDrawable(AppContext.get(), resId) ?: return
+            bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            d.setBounds(0, 0, side, side)
+            d.draw(c)
+        }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val cx = item.cx * w
         val cy = item.cy * h
@@ -703,7 +656,7 @@ class EditorViewModel : ViewModel() {
         canvas.rotate(item.rotation)
         canvas.drawBitmap(bmp, -side / 2f, -side / 2f, paint)
         canvas.restore()
-        bmp.recycle()
+        if (path.isEmpty()) bmp.recycle()
     }
 
     private fun drawBrushItem(canvas: Canvas, item: OverlayItem, w: Int, h: Int, minDim: Float) {

@@ -286,6 +286,7 @@ fun EditorScreen(vm: EditorViewModel, uri: String, onBack: () -> Unit) {
     val currentTab = remember { mutableStateOf("tools") }
     val activeTool = remember { mutableStateOf<String?>(null) }
     val showExportDialog = remember { mutableStateOf(false) }
+    val showTextStudio = remember { mutableStateOf(false) }
     val exportBusy = remember { mutableStateOf(false) }
     val savedMsg = remember { mutableStateOf("") }
 
@@ -294,7 +295,6 @@ fun EditorScreen(vm: EditorViewModel, uri: String, onBack: () -> Unit) {
 
     Box(Modifier.fillMaxSize().background(PicxelColors.Background)) {
         Column(Modifier.fillMaxSize()) {
-            // ------------------------------------------------ top bar
             Row(
                 Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -363,7 +363,17 @@ fun EditorScreen(vm: EditorViewModel, uri: String, onBack: () -> Unit) {
                         "removebg" -> QuickRemoveBgPanel(vm)
                         "sticker" -> StickerPanel(vm)
                         "cutout" -> CutoutPanel(vm, bridge)
-                        "text" -> TextPanel(vm, bridge)
+                        "text" -> {
+                            Column(Modifier.padding(12.dp)) {
+                                Text(
+                                    "Text Studio: typography, bends, strokes, 3D depth, shadows, backgrounds and autosaved projects.",
+                                    color = PicxelColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                ActionButton("Open Text Studio") { showTextStudio.value = true }
+                            }
+                        }
                     }
                 }
             }
@@ -389,7 +399,10 @@ fun EditorScreen(vm: EditorViewModel, uri: String, onBack: () -> Unit) {
                                 if (currentTab.value == id) PicxelColors.PanelRaised else Color.Transparent,
                                 RoundedCornerShape(10.dp),
                             )
-                            .clickable { currentTab.value = id }
+                            .clickable {
+                                currentTab.value = id
+                                if (id == "text") showTextStudio.value = true
+                            }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(
@@ -400,6 +413,11 @@ fun EditorScreen(vm: EditorViewModel, uri: String, onBack: () -> Unit) {
                     }
                 }
             }
+        }
+
+        // ------------------------------------------------- Text Studio overlay
+        if (showTextStudio.value) {
+            TextStudioScreen(vm = vm, onClose = { showTextStudio.value = false })
         }
     }
 
@@ -616,88 +634,6 @@ fun CutoutPanel(vm: EditorViewModel, bridge: ToolBridge) {
                 color = PicxelColors.Ok,
                 fontSize = 11.sp,
             )
-        }
-    }
-}
-
-@Composable
-fun TextPanel(vm: EditorViewModel, bridge: ToolBridge) {
-    val text = remember { mutableStateOf("Picxel") }
-    val font = remember { mutableStateOf("sans-serif") }
-    val sizeN = remember { mutableFloatStateOf(0.08f) }
-    val colorIdx = remember { mutableIntStateOf(0) }
-    val stroke = remember { mutableFloatStateOf(0f) }
-    val curve = remember { mutableFloatStateOf(0f) }
-    val shadow = remember { mutableStateOf(true) }
-    val selectedId = remember { mutableStateOf<Long?>(null) }
-    val colors = listOf("#FFFFFF", "#E5397E", "#B388FF", "#FFD54F", "#4FC3F7", "#66BB6A", "#000000")
-
-    // tap selects the nearest overlay; drag moves it
-    LaunchedEffect(Unit) {
-        var dragging: OverlayItem? = null
-        var lastX = 0f
-        var lastY = 0f
-        bridge.onTap.value = { nx, ny -> selectedId.value = vm.selectOverlay(nx, ny)?.id }
-        bridge.onDragStart.value = { nx, ny ->
-            lastX = nx; lastY = ny
-            dragging = vm.selectOverlay(nx, ny)
-        }
-        bridge.onDrag.value = { nx, ny ->
-            val item = dragging
-            if (item != null) {
-                vm.updateOverlay(item.copy(cx = (item.cx + nx - lastX).coerceIn(-0.2f, 1.2f), cy = (item.cy + ny - lastY).coerceIn(-0.2f, 1.2f)))
-            }
-            lastX = nx; lastY = ny
-        }
-    }
-
-    Column(Modifier.padding(12.dp)) {
-        OutlinedTextField(
-            value = text.value,
-            onValueChange = { text.value = it },
-            label = { Text("Text") },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(6.dp))
-        ChipRow(
-            options = listOf("sans-serif", "sans-serif-light", "sans-serif-black", "serif", "monospace", "cursive"),
-            selected = font.value,
-            onSelect = { font.value = it },
-        )
-        Spacer(Modifier.height(6.dp))
-        ChipRow(
-            options = colors,
-            selected = colors[colorIdx.value],
-            onSelect = { colorIdx.value = colors.indexOf(it) },
-            label = { it },
-        )
-        SliderRow("Size", sizeN.value, 0.02f..0.25f, valueText = "%.0f%%".format(sizeN.value * 100)) { sizeN.value = it }
-        SliderRow("Stroke", stroke.value, 0f..0.03f, valueText = "%.1f".format(stroke.value * 100)) { stroke.value = it }
-        SliderRow("Curve", curve.value, -1f..1f, valueText = "%.2f".format(curve.value)) { curve.value = it }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = shadow.value, onClick = { shadow.value = !shadow.value }, label = { Text("Shadow") })
-            Spacer(Modifier.weight(1f))
-            ActionButton("Add text") {
-                val payload = JSONObject()
-                    .put("text", text.value)
-                    .put("size", sizeN.value.toDouble())
-                    .put("font", font.value)
-                    .put("color", colors[colorIdx.value])
-                    .put("stroke", stroke.value.toDouble())
-                    .put("strokeColor", "#000000")
-                    .put("shadow", shadow.value)
-                    .put("curve", curve.value.toDouble())
-                    .toString()
-                vm.addOverlay(OverlayItem(id = EditorViewModel.newOverlayId(), kind = "text", payload = payload))
-            }
-        }
-        if (vm.overlays.any { it.kind == "text" }) {
-            TextButton(onClick = {
-                vm.overlays.lastOrNull { it.kind == "text" }?.let { vm.removeOverlay(it.id) }
-            }) {
-                Icon(Icons.Filled.Delete, contentDescription = null, tint = PicxelColors.Danger, modifier = Modifier.size(16.dp))
-                Text("Remove last text", color = PicxelColors.Danger)
-            }
         }
     }
 }

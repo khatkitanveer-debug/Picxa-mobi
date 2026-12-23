@@ -7,17 +7,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 // ---------------------------------------------------------------------------
-// Picxel design language: deep matte dark-gray editor.
-// #121212 background, #1A1A1A canvas, #242424 panels, crisp white text,
+// Picxel design language: Picsart-inspired deep matte dark-gray editor.
+// #121212 canvas, #1E1E1E sheets, #242424 raised panels, crisp white text,
 // subtle magenta active indicators.
 // ---------------------------------------------------------------------------
 
 object PicxelColors {
     const val AccentHex = "#E5397E"
     val Background = Color(0xFF121212)
-    val Canvas = Color(0xFF1A1A1A)
-    val Panel = Color(0xFF242424)
-    val PanelRaised = Color(0xFF2C2C2C)
+    val Canvas = Color(0xFF121212)
+    val Panel = Color(0xFF1E1E1E)
+    val PanelRaised = Color(0xFF242424)
     val Divider = Color(0xFF333333)
     val TextPrimary = Color(0xFFF2F2F2)
     val TextSecondary = Color(0xFF9E9E9E)
