@@ -31,17 +31,24 @@ fn read_string(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
 
 fn bytes_or_empty<'local>(env: &mut JNIEnv<'local>, result: Result<Vec<u8>, String>) -> JByteArray<'local> {
     match result {
-        Ok(data) => env
-            .byte_array_from_slice(&data)
-            .unwrap_or_else(|_| empty_byte_array(env)),
+        Ok(data) => match env.byte_array_from_slice(&data) {
+            Ok(arr) => arr,
+            Err(e) => {
+                eprintln!("picxel_core jni alloc error: {e}");
+                let _ = env.exception_clear();
+                empty_byte_array(env)
+            }
+        },
         Err(e) => {
             eprintln!("picxel_core error: {e}");
+            let _ = env.exception_clear();
             empty_byte_array(env)
         }
     }
 }
 
 fn empty_byte_array<'local>(env: &mut JNIEnv<'local>) -> JByteArray<'local> {
+    let _ = env.exception_clear();
     match env.new_byte_array(0) {
         Ok(a) => a,
         Err(_) => unsafe { JByteArray::from_raw(std::ptr::null_mut()) },
@@ -50,17 +57,24 @@ fn empty_byte_array<'local>(env: &mut JNIEnv<'local>) -> JByteArray<'local> {
 
 fn string_or_empty<'local>(env: &mut JNIEnv<'local>, result: Result<String, String>) -> JString<'local> {
     match result {
-        Ok(s) => env
-            .new_string(s)
-            .unwrap_or_else(|_| empty_string(env)),
+        Ok(s) => match env.new_string(s) {
+            Ok(js) => js,
+            Err(e) => {
+                eprintln!("picxel_core jni string error: {e}");
+                let _ = env.exception_clear();
+                empty_string(env)
+            }
+        },
         Err(e) => {
             eprintln!("picxel_core error: {e}");
+            let _ = env.exception_clear();
             empty_string(env)
         }
     }
 }
 
 fn empty_string<'local>(env: &mut JNIEnv<'local>) -> JString<'local> {
+    let _ = env.exception_clear();
     match env.new_string("") {
         Ok(s) => s,
         Err(_) => unsafe { JString::from_raw(std::ptr::null_mut()) },
@@ -92,7 +106,7 @@ fn parse_polygon(json: &str) -> Result<Vec<(f32, f32)>, String> {
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_version<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> JString<'local> {
     let r = catch_unwind(AssertUnwindSafe(|| {
@@ -102,7 +116,7 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_version<'local>
         ))
     }))
     .unwrap_or_else(|_| Err("panic".into()));
-    string_or_empty(env, r)
+    string_or_empty(&mut env, r)
 }
 
 // ---------------------------------------------------------------- adjust
@@ -124,16 +138,16 @@ fn apply_adjust_inner(
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyAdjust<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
     height: jint,
     json: JString<'local>,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| apply_adjust_inner(env, &pixels, width, height, &json)))
+    let r = catch_unwind(AssertUnwindSafe(|| apply_adjust_inner(&mut env, &pixels, width, height, &json)))
         .unwrap_or_else(|_| Err("panic in applyAdjust".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 // ---------------------------------------------------------- super enhance
@@ -153,16 +167,16 @@ fn super_enhance_inner(
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_superEnhance<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
     height: jint,
     strength: jint,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| super_enhance_inner(env, &pixels, width, height, strength)))
+    let r = catch_unwind(AssertUnwindSafe(|| super_enhance_inner(&mut env, &pixels, width, height, strength)))
         .unwrap_or_else(|_| Err("panic in superEnhance".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 // ---------------------------------------------------------------- effects
@@ -194,7 +208,7 @@ fn apply_effect_inner(
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyEffect<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
@@ -205,9 +219,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyEffect<'lo
     blend: jint,
     angle: jfloat,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| apply_effect_inner(env, &pixels, width, height, &effect_id, strength, fade, blend, angle)))
+    let r = catch_unwind(AssertUnwindSafe(|| apply_effect_inner(&mut env, &pixels, width, height, &effect_id, strength, fade, blend, angle)))
         .unwrap_or_else(|_| Err("panic in applyEffect".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn auto_enhance_inner(
@@ -225,16 +239,16 @@ fn auto_enhance_inner(
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_autoEnhance<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
     height: jint,
     strength: jint,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| auto_enhance_inner(env, &pixels, width, height, strength)))
+    let r = catch_unwind(AssertUnwindSafe(|| auto_enhance_inner(&mut env, &pixels, width, height, strength)))
         .unwrap_or_else(|_| Err("panic in autoEnhance".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 // ---------------------------------------------------------------- curves
@@ -276,7 +290,7 @@ fn build_lut(json: &str) -> Option<[u8; 256]> {
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyCurves<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
@@ -286,9 +300,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyCurves<'lo
     g: JString<'local>,
     b: JString<'local>,
 ) -> JByteArray<'local> {
-    let r2 = catch_unwind(AssertUnwindSafe(|| apply_curves_inner(env, &pixels, width, height, &master, &r, &g, &b)))
+    let r2 = catch_unwind(AssertUnwindSafe(|| apply_curves_inner(&mut env, &pixels, width, height, &master, &r, &g, &b)))
         .unwrap_or_else(|_| Err("panic in applyCurves".into()));
-    bytes_or_empty(env, r2)
+    bytes_or_empty(&mut env, r2)
 }
 
 // ---------------------------------------------------------------- tilt shift
@@ -304,16 +318,16 @@ fn tilt_shift_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: 
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyTiltShift<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
     height: jint,
     json: JString<'local>,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| tilt_shift_inner(env, &pixels, width, height, &json)))
+    let r = catch_unwind(AssertUnwindSafe(|| tilt_shift_inner(&mut env, &pixels, width, height, &json)))
         .unwrap_or_else(|_| Err("panic in applyTiltShift".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 // ---------------------------------------------------------------- geometry
@@ -327,16 +341,16 @@ fn rotate_fine_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height:
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_rotateFine<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
     height: jint,
     angle: jfloat,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| rotate_fine_inner(env, &pixels, width, height, angle)))
+    let r = catch_unwind(AssertUnwindSafe(|| rotate_fine_inner(&mut env, &pixels, width, height, angle)))
         .unwrap_or_else(|_| Err("panic in rotateFine".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn flip_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, horizontal: jboolean) -> Result<Vec<u8>, String> {
@@ -348,16 +362,16 @@ fn flip_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, 
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_flipImage<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
     height: jint,
     horizontal: jboolean,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| flip_inner(env, &pixels, width, height, horizontal)))
+    let r = catch_unwind(AssertUnwindSafe(|| flip_inner(&mut env, &pixels, width, height, horizontal)))
         .unwrap_or_else(|_| Err("panic in flipImage".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn resize_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, tw: jint, th: jint) -> Result<Vec<u8>, String> {
@@ -369,7 +383,7 @@ fn resize_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_resizeImage<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
@@ -377,9 +391,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_resizeImage<'lo
     tw: jint,
     th: jint,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| resize_inner(env, &pixels, width, height, tw, th)))
+    let r = catch_unwind(AssertUnwindSafe(|| resize_inner(&mut env, &pixels, width, height, tw, th)))
         .unwrap_or_else(|_| Err("panic in resizeImage".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn perspective_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, corners: &JString, out_w: jint, out_h: jint) -> Result<Vec<u8>, String> {
@@ -393,7 +407,7 @@ fn perspective_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height:
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyPerspective<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
@@ -402,9 +416,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyPerspectiv
     out_w: jint,
     out_h: jint,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| perspective_inner(env, &pixels, width, height, &corners, out_w, out_h)))
+    let r = catch_unwind(AssertUnwindSafe(|| perspective_inner(&mut env, &pixels, width, height, &corners, out_w, out_h)))
         .unwrap_or_else(|_| Err("panic in applyPerspective".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn free_crop_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, polygon: &JString) -> Result<Vec<u8>, String> {
@@ -418,16 +432,16 @@ fn free_crop_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: j
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_freeCrop<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
     height: jint,
     polygon: JString<'local>,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| free_crop_inner(env, &pixels, width, height, &polygon)))
+    let r = catch_unwind(AssertUnwindSafe(|| free_crop_inner(&mut env, &pixels, width, height, &polygon)))
         .unwrap_or_else(|_| Err("panic in freeCrop".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn shape_crop_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, shape: &JString, json: &JString) -> Result<Vec<u8>, String> {
@@ -441,7 +455,7 @@ fn shape_crop_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: 
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_shapeCrop<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
@@ -449,9 +463,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_shapeCrop<'loca
     shape: JString<'local>,
     json: JString<'local>,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| shape_crop_inner(env, &pixels, width, height, &shape, &json)))
+    let r = catch_unwind(AssertUnwindSafe(|| shape_crop_inner(&mut env, &pixels, width, height, &shape, &json)))
         .unwrap_or_else(|_| Err("panic in shapeCrop".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 // ---------------------------------------------------------------- mask tools
@@ -468,7 +482,7 @@ fn dispersion_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: 
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyDispersion<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
@@ -476,9 +490,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyDispersion
     mask: JByteArray<'local>,
     json: JString<'local>,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| dispersion_inner(env, &pixels, width, height, &mask, &json)))
+    let r = catch_unwind(AssertUnwindSafe(|| dispersion_inner(&mut env, &pixels, width, height, &mask, &json)))
         .unwrap_or_else(|_| Err("panic in applyDispersion".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn motion_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, mask: &JByteArray, json: &JString) -> Result<Vec<u8>, String> {
@@ -496,7 +510,7 @@ fn motion_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyMotionTrail<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
@@ -504,9 +518,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyMotionTrai
     mask: JByteArray<'local>,
     json: JString<'local>,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| motion_inner(env, &pixels, width, height, &mask, &json)))
+    let r = catch_unwind(AssertUnwindSafe(|| motion_inner(&mut env, &pixels, width, height, &mask, &json)))
         .unwrap_or_else(|_| Err("panic in applyMotionTrail".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn warp_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, json: &JString) -> Result<Vec<u8>, String> {
@@ -520,16 +534,16 @@ fn warp_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, 
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyWarp<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
     height: jint,
     json: JString<'local>,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| warp_inner(env, &pixels, width, height, &json)))
+    let r = catch_unwind(AssertUnwindSafe(|| warp_inner(&mut env, &pixels, width, height, &json)))
         .unwrap_or_else(|_| Err("panic in applyWarp".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn clone_stamp_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, json: &JString) -> Result<Vec<u8>, String> {
@@ -567,16 +581,16 @@ fn clone_stamp_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height:
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_cloneStamp<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
     height: jint,
     json: JString<'local>,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| clone_stamp_inner(env, &pixels, width, height, &json)))
+    let r = catch_unwind(AssertUnwindSafe(|| clone_stamp_inner(&mut env, &pixels, width, height, &json)))
         .unwrap_or_else(|_| Err("panic in cloneStamp".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn inpaint_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, mask: &JByteArray, radius: jint) -> Result<Vec<u8>, String> {
@@ -589,7 +603,7 @@ fn inpaint_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jin
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_inpaintTelea<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
@@ -597,9 +611,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_inpaintTelea<'l
     mask: JByteArray<'local>,
     radius: jint,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| inpaint_inner(env, &pixels, width, height, &mask, radius)))
+    let r = catch_unwind(AssertUnwindSafe(|| inpaint_inner(&mut env, &pixels, width, height, &mask, radius)))
         .unwrap_or_else(|_| Err("panic in inpaintTelea".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn refine_matte_inner(env: &mut JNIEnv, rgb: &JByteArray, alpha: &JByteArray, width: jint, height: jint, radius: jint, eps: jfloat) -> Result<Vec<u8>, String> {
@@ -612,7 +626,7 @@ fn refine_matte_inner(env: &mut JNIEnv, rgb: &JByteArray, alpha: &JByteArray, wi
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_refineMatte<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     rgb: JByteArray<'local>,
     alpha: JByteArray<'local>,
@@ -621,9 +635,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_refineMatte<'lo
     radius: jint,
     eps: jfloat,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| refine_matte_inner(env, &rgb, &alpha, width, height, radius, eps)))
+    let r = catch_unwind(AssertUnwindSafe(|| refine_matte_inner(&mut env, &rgb, &alpha, width, height, radius, eps)))
         .unwrap_or_else(|_| Err("panic in refineMatte".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 // ---------------------------------------------------------------- blending / retouch
@@ -640,7 +654,7 @@ fn blend_layers_inner(env: &mut JNIEnv, base: &JByteArray, over: &JByteArray, wi
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_blendLayers<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     base: JByteArray<'local>,
     over: JByteArray<'local>,
@@ -649,9 +663,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_blendLayers<'lo
     mode: JString<'local>,
     opacity: jfloat,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| blend_layers_inner(env, &base, &over, width, height, &mode, opacity)))
+    let r = catch_unwind(AssertUnwindSafe(|| blend_layers_inner(&mut env, &base, &over, width, height, &mode, opacity)))
         .unwrap_or_else(|_| Err("panic in blendLayers".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn spot_heal_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, x: jfloat, y: jfloat, radius: jfloat) -> Result<Vec<u8>, String> {
@@ -663,7 +677,7 @@ fn spot_heal_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: j
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_spotHeal<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
@@ -672,9 +686,9 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_spotHeal<'local
     y: jfloat,
     radius: jfloat,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| spot_heal_inner(env, &pixels, width, height, x, y, radius)))
+    let r = catch_unwind(AssertUnwindSafe(|| spot_heal_inner(&mut env, &pixels, width, height, x, y, radius)))
         .unwrap_or_else(|_| Err("panic in spotHeal".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn smooth_skin_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, strength: jfloat) -> Result<Vec<u8>, String> {
@@ -686,16 +700,16 @@ fn smooth_skin_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height:
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_smoothSkin<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
     height: jint,
     strength: jfloat,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| smooth_skin_inner(env, &pixels, width, height, strength)))
+    let r = catch_unwind(AssertUnwindSafe(|| smooth_skin_inner(&mut env, &pixels, width, height, strength)))
         .unwrap_or_else(|_| Err("panic in smoothSkin".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 fn dodge_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint, x: jfloat, y: jfloat, radius: jfloat, strength: jfloat) -> Result<Vec<u8>, String> {
@@ -707,7 +721,7 @@ fn dodge_inner(env: &mut JNIEnv, pixels: &JByteArray, width: jint, height: jint,
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_dodgeRegion<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     pixels: JByteArray<'local>,
     width: jint,
@@ -717,16 +731,16 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_dodgeRegion<'lo
     radius: jfloat,
     strength: jfloat,
 ) -> JByteArray<'local> {
-    let r = catch_unwind(AssertUnwindSafe(|| dodge_inner(env, &pixels, width, height, x, y, radius, strength)))
+    let r = catch_unwind(AssertUnwindSafe(|| dodge_inner(&mut env, &pixels, width, height, x, y, radius, strength)))
         .unwrap_or_else(|_| Err("panic in dodgeRegion".into()));
-    bytes_or_empty(env, r)
+    bytes_or_empty(&mut env, r)
 }
 
 // ---------------------------------------------------------------- collage / dedup
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_collageLayout<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     mode: JString<'local>,
     count: jint,
@@ -738,7 +752,7 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_collageLayout<'
     gap: jfloat,
 ) -> JString<'local> {
     let r = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
-        let mode_s = read_string(env, &mode)?;
+        let mode_s = read_string(&mut env, &mode)?;
         crate::collage::layout_json(
             &mode_s,
             count.max(1) as usize,
@@ -751,7 +765,7 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_collageLayout<'
         )
     }))
     .unwrap_or_else(|_| Err("panic in collageLayout".into()));
-    string_or_empty(env, r)
+    string_or_empty(&mut env, r)
 }
 
 fn hash_file(path: &str, full: bool) -> Result<String, String> {
@@ -788,15 +802,15 @@ fn hash_file(path: &str, full: bool) -> Result<String, String> {
 
 #[no_mangle]
 pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_computeFileHash<'local>(
-    env: &mut JNIEnv<'local>,
+    mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
     full: jboolean,
 ) -> JString<'local> {
     let r = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
-        let p = read_string(env, &path)?;
+        let p = read_string(&mut env, &path)?;
         hash_file(&p, full != 0)
     }))
     .unwrap_or_else(|_| Err("panic in computeFileHash".into()));
-    string_or_empty(env, r)
+    string_or_empty(&mut env, r)
 }

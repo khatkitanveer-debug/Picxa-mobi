@@ -103,7 +103,14 @@ object PicxelRustBridge {
      * surfaces as a clear IllegalArgumentException instead of an opaque
      * BufferUnderflowException deep inside the framework.
      */
-    fun rgbaBytesToBitmap(bytes: ByteArray, width: Int, height: Int, hasAlpha: Boolean = false): Bitmap {
+    fun rgbaBytesToBitmap(bytes: ByteArray?, width: Int, height: Int, hasAlpha: Boolean = false): Bitmap {
+        requireNotNull(bytes) {
+            if (!isNativeAvailable) {
+                "Native imaging core (libpicxel_core.so) is not loaded on this device"
+            } else {
+                "Native imaging core returned null for ${width}x${height} image"
+            }
+        }
         require(width > 0 && height > 0) { "invalid bitmap dimensions ${width}x${height}" }
         val need = width.toLong() * height.toLong() * 4L
         require(bytes.size.toLong() >= need) {

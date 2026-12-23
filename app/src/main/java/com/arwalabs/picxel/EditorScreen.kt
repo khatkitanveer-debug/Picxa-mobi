@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -155,6 +156,10 @@ fun EditorCanvas(
     var canvasW by remember { mutableIntStateOf(1) }
     var canvasH by remember { mutableIntStateOf(1) }
 
+    val currentGrabTest by rememberUpdatedState(onGrabTest)
+    val currentGrabDrag by rememberUpdatedState(onGrabDrag)
+    val currentGrabEnd by rememberUpdatedState(onGrabEnd)
+    val currentBitmap by rememberUpdatedState(bitmap)
     val cropActive = cropTransform != null && onGrabTest != null && onGrabDrag != null
 
     fun geometry(bitmap: Bitmap): FloatArray {
@@ -179,21 +184,22 @@ fun EditorCanvas(
 
     var chained = base
     if (cropActive) {
-        chained = chained.pointerInput(bitmap, cropTransform) {
+        chained = chained.pointerInput(cropTransform) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                val grabbed = onGrabTest?.invoke(down.position.x, down.position.y) == true
+                val grabbed = currentGrabTest?.invoke(down.position.x, down.position.y) == true
                 try {
                     while (true) {
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) break
-                        if (grabbed) {
-                            // one of the crop handles / edges owns this gesture
+                        if (grabbed && pressed.size == 1) {
+                            // One of the crop handles / edges / inner box owns this gesture.
                             val p = pressed.first().position
-                            onGrabDrag?.invoke(p.x, p.y)
-                        } else {
-                            val b = bitmap
+                            currentGrabDrag?.invoke(p.x, p.y)
+                        } else if (pressed.size >= 2 || (cropTransform != null && cropTransform.scale > 1.01f)) {
+                            // Allow 2-finger pinch zoom/pan anytime, and 1-finger pan only when zoomed in.
+                            val b = currentBitmap
                             val t = cropTransform
                             if (b != null && t != null) {
                                 var panX = 0f
@@ -216,7 +222,7 @@ fun EditorCanvas(
                                         a.position.x - c.position.x,
                                         a.position.y - c.position.y,
                                     )
-                                    if (d0 > 1f) zoom = (d1 / d0).coerceIn(0.9f, 1.1f)
+                                    if (d0 > 1f) zoom = (d1 / d0).coerceIn(0.85f, 1.15f)
                                 }
                                 var cx = 0f
                                 var cy = 0f
@@ -231,8 +237,6 @@ fun EditorCanvas(
                                     val s = fit * oldScale
                                     val ox = (canvasW - b.width * s) / 2f + t.offsetX
                                     val oy = (canvasH - b.height * s) / 2f + t.offsetY
-                                    // zoom anchored at the gesture centre so the
-                                    // content under the fingers stays put
                                     t.scale = newScale
                                     t.offsetX = cx - (cx - ox) * ratio - (canvasW - b.width * fit * newScale) / 2f + panX
                                     t.offsetY = cy - (cy - oy) * ratio - (canvasH - b.height * fit * newScale) / 2f + panY
@@ -246,7 +250,7 @@ fun EditorCanvas(
                         event.changes.forEach { it.consume() }
                     }
                 } finally {
-                    if (grabbed) onGrabEnd?.invoke()
+                    if (grabbed) currentGrabEnd?.invoke()
                 }
             }
         }

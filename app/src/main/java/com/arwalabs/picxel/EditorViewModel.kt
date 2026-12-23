@@ -366,21 +366,32 @@ class EditorViewModel : ViewModel() {
         if (proxy.value == null || busy.value) return
         busy.value = true
         viewModelScope.launch(Dispatchers.Default) {
+            var pushedSnap = false
             try {
                 undoStack.addLast(snapshot())
+                pushedSnap = true
                 if (undoStack.size > 10) undoStack.removeFirst()
                 redoStack.clear()
                 val p = proxy.value ?: return@launch
-                proxy.value = applyOp(p, op)
+                val updated = applyOp(p, op)
+                proxy.value = updated
                 ops.add(op)
+                previewOp.value = null
+                statusText.value = ""
                 refreshFlags()
                 recompose()
-            } catch (e: Exception) {
-                Log.e(TAG, "op failed: ${op.label()}", e)
-                statusText.value = "Error: ${e.message ?: e.javaClass.simpleName}"
-            } catch (e: OutOfMemoryError) {
-                Log.e(TAG, "op out of memory: ${op.label()}", e)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: OutOfMemoryError) {
+                if (pushedSnap && undoStack.isNotEmpty()) undoStack.removeLast()
+                Log.e(TAG, "op out of memory: ${op.label()}", t)
                 statusText.value = "Not enough memory for this operation — try a smaller photo"
+                refreshFlags()
+            } catch (t: Throwable) {
+                if (pushedSnap && undoStack.isNotEmpty()) undoStack.removeLast()
+                Log.e(TAG, "op failed: ${op.label()}", t)
+                statusText.value = "Error: ${t.message ?: t.javaClass.simpleName}"
+                refreshFlags()
             } finally {
                 busy.value = false
             }
@@ -645,7 +656,9 @@ class EditorViewModel : ViewModel() {
                 val pop = previewOp.value
                 if (pop != null) {
                     val adjusted = try {
-                        applyOp(out, pop)
+                        val res = applyOp(out, pop)
+                        if (statusText.value.startsWith("Preview unavailable")) statusText.value = ""
+                        res
                     } catch (t: Throwable) {
                         Log.e(TAG, "live preview failed for ${pop.label()}", t)
                         statusText.value = "Preview unavailable — ${t.message ?: t.javaClass.simpleName}"

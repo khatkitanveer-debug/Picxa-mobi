@@ -27,6 +27,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -140,6 +141,9 @@ fun EffectsPanel(vm: EditorViewModel) {
                 EditOp.Effect(selected.value, strength.value, fade.value, blend.value, 20f),
             )
         }
+    }
+    DisposableEffect(Unit) {
+        onDispose { vm.setPreviewOp(null) }
     }
 
     Column(Modifier.padding(12.dp)) {

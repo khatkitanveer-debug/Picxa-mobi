@@ -280,13 +280,13 @@ private fun ToolGrid(onSelect: (String) -> Unit) {
 // Individual tools
 // ---------------------------------------------------------------------------
 
-private enum class CropHandle { TL, TR, BR, BL, TOP, BOTTOM, LEFT, RIGHT }
+private enum class CropHandle { TL, TR, BR, BL, TOP, BOTTOM, LEFT, RIGHT, MOVE }
 
 /**
- * Crop: smooth pinch zoom (1x..6x) + pan, draggable 4 corner and 4 edge
- * handles (34dp targets), aspect-ratio locks and an exact viewport-to-image
- * crop on Apply — the frame lives in image space so what you frame is what
- * you get at any zoom level.
+ * Crop: smooth pinch zoom (1x..6x) + pan when zoomed, draggable 4 corner and
+ * 4 edge handles (44dp targets), PLUS dragging inside the frame moves the
+ * whole crop box smoothly. Aspect-ratio locks and exact viewport-to-image
+ * crop on Apply.
  */
 @Composable
 private fun CropToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
@@ -294,7 +294,9 @@ private fun CropToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
     val aspect = remember { mutableStateOf("free") }
     val transform = remember { CropTransformState() }
     val handle = remember { mutableStateOf<CropHandle?>(null) }
-    val hitRadius = with(LocalDensity.current) { 34.dp.toPx() }
+    val moveStartNorm = remember { mutableStateOf(Offset.Zero) }
+    val moveStartRect = remember { mutableStateOf(floatArrayOf(0.08f, 0.08f, 0.84f, 0.84f)) }
+    val hitRadius = with(LocalDensity.current) { 44.dp.toPx() }
     val minSide = 0.08f
 
     fun targetRatio(a: String): Float = when (a) {
@@ -364,7 +366,7 @@ private fun CropToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
 
     fun register() {
         bridge.cropTransform.value = transform
-        bridge.onGrabEnd.value = null
+        bridge.onGrabEnd.value = { handle.value = null }
         bridge.onGrabTest.value = { sx, sy ->
             val bmp = vm.proxy.value
             val vp = bridge.canvasSize.value
@@ -390,8 +392,24 @@ private fun CropToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
                     handle.value = found
                     true
                 } else {
-                    handle.value = null
-                    false
+                    val r = rect.value
+                    val x0 = g[0] + r[0] * g[2]
+                    val y0 = g[1] + r[1] * g[3]
+                    val x1 = g[0] + (r[0] + r[2]) * g[2]
+                    val y1 = g[1] + (r[1] + r[3]) * g[3]
+                    if (sx in x0..x1 && sy in y0..y1) {
+                        // Grab inside the box -> drag the entire crop box cleanly.
+                        handle.value = CropHandle.MOVE
+                        moveStartNorm.value = Offset(
+                            ((sx - g[0]) / g[2]).coerceIn(0f, 1f),
+                            ((sy - g[1]) / g[3]).coerceIn(0f, 1f),
+                        )
+                        moveStartRect.value = r.copyOf()
+                        true
+                    } else {
+                        handle.value = null
+                        false
+                    }
                 }
             }
         }
@@ -404,6 +422,15 @@ private fun CropToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
                 val g = geometry(vp.width.toFloat(), vp.height.toFloat(), bmp)
                 val nx = ((sx - g[0]) / g[2]).coerceIn(0f, 1f)
                 val ny = ((sy - g[1]) / g[3]).coerceIn(0f, 1f)
+                if (h == CropHandle.MOVE) {
+                    val startR = moveStartRect.value
+                    val dx = nx - moveStartNorm.value.x
+                    val dy = ny - moveStartNorm.value.y
+                    val newX = (startR[0] + dx).coerceIn(0f, 1f - startR[2])
+                    val newY = (startR[1] + dy).coerceIn(0f, 1f - startR[3])
+                    rect.value = floatArrayOf(newX, newY, startR[2], startR[3])
+                    return@run
+                }
                 val imgAspect = bmp.width.toFloat() / bmp.height
                 val target = targetRatio(aspect.value)
                 val locked = target > 0f
@@ -452,6 +479,7 @@ private fun CropToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
                         val nx1 = nx.coerceIn(x0 + minSide, 1f)
                         floatArrayOf(x0, y0, nx1 - x0, y1 - y0)
                     }
+                    CropHandle.MOVE -> r
                 }
             }
         }
@@ -535,7 +563,7 @@ private fun CropToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
         ChipRow(listOf("free", "1:1", "4:5", "9:16", "16:9"), aspect.value, onSelect = { applyAspect(it) })
         Spacer(Modifier.height(6.dp))
         Text(
-            "Pinch to zoom (1x–6x), drag to pan the photo, drag the white corners or edge bars to frame the crop.",
+            "Drag inside the box to move it, drag corners/edges to resize, or pinch with 2 fingers to zoom (1x–6x).",
             color = PicxelColors.TextSecondary,
             fontSize = 11.sp,
         )
@@ -543,6 +571,7 @@ private fun CropToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
         ActionButton("Apply crop") {
             val r = rect.value
             vm.commit(EditOp.Crop(r[0], r[1], r[2], r[3]))
+            rect.value = floatArrayOf(0.05f, 0.05f, 0.90f, 0.90f)
             transform.reset()
         }
     }
@@ -960,6 +989,23 @@ private fun AdjustToolPanel(vm: EditorViewModel) {
     )
     val values = remember { mutableStateOf(names.associateWith { 0f }) }
 
+    // Live debounced preview as the user drags any light/tone slider.
+    LaunchedEffect(values.value) {
+        val current = values.value
+        val hasChange = current.values.any { abs(it) > 0.5f }
+        if (!hasChange) {
+            vm.setPreviewOp(null)
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(50)
+        val json = JSONObject()
+        current.forEach { (k, v) -> json.put(k, v.toDouble()) }
+        vm.setPreviewOp(EditOp.Adjust(json.toString()))
+    }
+    DisposableEffect(Unit) {
+        onDispose { vm.setPreviewOp(null) }
+    }
+
     Column {
         names.forEach { name ->
             SliderRow(
@@ -971,10 +1017,25 @@ private fun AdjustToolPanel(vm: EditorViewModel) {
                 values.value = values.value + (name to v)
             }
         }
-        ActionButton("Apply adjustments") {
-            val json = JSONObject()
-            values.value.forEach { (k, v) -> json.put(k, v.toDouble()) }
-            vm.commit(EditOp.Adjust(json.toString()))
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionButton(
+                "Reset",
+                enabled = values.value.values.any { abs(it) > 0.5f },
+            ) {
+                values.value = names.associateWith { 0f }
+                vm.setPreviewOp(null)
+            }
+            ActionButton(
+                "Apply adjustments",
+                enabled = values.value.values.any { abs(it) > 0.5f },
+            ) {
+                val json = JSONObject()
+                values.value.forEach { (k, v) -> json.put(k, v.toDouble()) }
+                vm.commit(EditOp.Adjust(json.toString()))
+                values.value = names.associateWith { 0f }
+                vm.setPreviewOp(null)
+            }
         }
     }
 }
@@ -1161,11 +1222,9 @@ private fun AiEnhanceToolPanel(vm: EditorViewModel) {
         Spacer(Modifier.height(8.dp))
         ActionButton(
             if (downloaded.value) "AI Enhance (Real-ESRGAN x2)" else "AI Enhance (instant, offline)",
-            enabled = !running.value,
+            enabled = !vm.busy.value,
         ) {
-            running.value = true
             vm.commit(EditOp.AiUpscale())
-            running.value = false
         }
         if (!downloaded.value) {
             Spacer(Modifier.height(6.dp))
