@@ -75,7 +75,11 @@ fun PicxelApp(openUri: String? = null) {
     val nav = rememberNavController()
     val startRoute = if (openUri != null) "editor/${Uri.encode(openUri)}" else "gallery"
 
-    PermissionGate {
+    // silent OTA check on app start
+    LaunchedEffect(Unit) { OtaUpdateManager.checkSilently() }
+
+    Box(Modifier.fillMaxSize()) {
+        PermissionGate {
         NavHost(navController = nav, startDestination = startRoute) {
             composable("gallery") {
                 GalleryScreen(
@@ -109,6 +113,10 @@ fun PicxelApp(openUri: String? = null) {
                 CollageScreen(onBack = { nav.popBackStack() })
             }
         }
+        }
+
+        // OTA "Update available" sheet (renders above everything when live)
+        OtaUpdateSheet()
     }
 }
 

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider paths for the OTA updater (and any shared app files). -->
+<paths>
+    <files-path name="ota_updates" path="ota/" />
+    <files-path name="text_studio" path="text_studio/" />
+    <cache-path name="cache" path="/" />
+    <external-files-path name="external" path="/" />
+</paths>

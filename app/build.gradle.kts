@@ -16,8 +16,10 @@ android {
         applicationId = "com.arwalabs.picxel"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        // OTA pipeline: every CI run gets a monotonically increasing
+        // versionCode so the in-app updater can compare releases.
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 1
+        versionName = "1.0.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
 
         // On-demand AI model sources. Point these at your own GitHub Releases
         // (or Hugging Face repos) after forking; SHA-256 left empty means the

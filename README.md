@@ -21,11 +21,13 @@ You do **not** need a PC: GitHub Actions builds the APK for you on every push.
 | Retouch (Spot Heal / Smooth Skin / Brighten) | Rust Telea + guided filter | `retouch.rs`, `matting.rs` |
 | Remove BG (Fast U2-Netp / Ultra BiRefNet-class, hair-accurate) + guided-filter edge refinement + decontamination + Eraser/Restore + backgrounds & shadows | ONNX Runtime (NNAPI) + Rust | `BgRemoverEngine.kt`, `matting.rs`, `RemoveBgScreen.kt` |
 | Object Remover (red mask → LaMa / instant Telea, feathered patch paste) | ONNX + Rust | `ObjectRemoverEngine.kt`, `inpaint_telea.rs`, `ObjectRemoveScreen.kt` |
-| AI Enhance (Real-ESRGAN x2 tiled) | ONNX | `UpscaleEngine` in `AiModelManager.kt` |
+| AI Enhance (Real-ESRGAN x2 tiled with feathered seams + instant Rust Super-Enhance offline fallback) | ONNX + Rust | `UpscaleEngine` in `AiModelManager.kt`, `enhance.rs` |
+| Pro Light & Tone (EV exposure, S-curve contrast, highlights/shadows recovery, whites/blacks, two-band clarity, dark-channel dehaze, skin-safe vibrance, Kelvin temp, p-norm vignette) | Rust | `adjust.rs` |
 | 6-mode Collage (Picture Pile, Mosaic, Frame Mosaic, Grid, Contact Sheet, Multiple Exposure) with drag/pinch/rotate/z-order | Rust layout math + Canvas | `collage.rs`, `CollageScreen.kt` |
 | Gallery with date/folder grouping, BLAKE3 thumbnail cache & duplicate finder | Rust BLAKE3 | `GalleryScreen.kt`, `jni_bridge.rs` |
-| Text (fonts, stroke, shadow, arc-curve), Sticker library, Cutout (AI + lasso) | Canvas | `EditorScreen.kt`, `EditorViewModel.kt` |
+| Text Studio (fonts incl. custom TTF/OTF + Indic shaping, letter spacing, line height, gradient fill, Shadow/Bend/Stroke/3D engines, backgrounds, autosaved projects, saved-image tray) | Canvas + StaticLayout | `TextStudioScreen.kt`, `TextStudioRenderer` |
 | Non-destructive editing | JSON edit-graph replay | `EditorViewModel.kt` |
+| OTA in-app updates (GitHub Releases `latest` + version.json + SHA-256 verified APK download) | GitHub Actions + Android | `build.yml`, `OtaUpdateManager.kt`, `OtaUpdateSheet.kt` |
 
 Every heavy model downloads **on demand** from a configurable URL, is verified
 (SHA-256 when configured), cached in app-private storage, and works 100%
@@ -109,6 +111,16 @@ keys `url_<id>` / `sha_<id>` (see `AiModelManager`). Recommended sources:
 | `upscale` | `realesrgan_x2.onnx` | ~65 MB | 256×256 tiles | attach to your `Picxa-mobi` Releases (tag `models-v1` — the default URL) |
 
 Fill `SHA_*` fields with `sha256sum <file>` outputs to enforce integrity.
+
+## In-app OTA updates
+
+Every push to `main` publishes a GitHub Release tagged **`latest`** containing
+`Picxel-latest.apk` + `version.json` (`versionCode`, `versionName`, `apkUrl`,
+`sha256`, `changelog`). The app (`OtaUpdateManager`) checks the release API
+silently on start and via **Settings → Check for updates**, compares against
+`BuildConfig.VERSION_CODE` (which CI derives from the run number), downloads
+the APK with a live progress bar, verifies the SHA-256 digest, and launches
+the one-tap package installer (`REQUEST_INSTALL_PACKAGES` + FileProvider).
 
 ## Build locally (if you ever get a machine)
 

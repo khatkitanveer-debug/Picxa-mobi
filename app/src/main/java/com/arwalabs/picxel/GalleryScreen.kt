@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -75,6 +76,8 @@ fun GalleryScreen(onEditImage: (Uri) -> Unit, onCollage: () -> Unit) {
     val dupGroups = remember { mutableStateOf<List<List<GalleryItem>>>(emptyList()) }
     val showDupDialog = remember { mutableStateOf(false) }
     val scanning = remember { mutableStateOf(false) }
+    val showSettings = remember { mutableStateOf(false) }
+    val otaStatus = remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         items.value = withContext(Dispatchers.IO) { queryGallery() }
@@ -119,6 +122,9 @@ fun GalleryScreen(onEditImage: (Uri) -> Unit, onCollage: () -> Unit) {
                     } else {
                         Icon(Icons.Filled.ContentCopy, contentDescription = "Find duplicates")
                     }
+                }
+                IconButton(onClick = { showSettings.value = true }) {
+                    Icon(Icons.Filled.Settings, contentDescription = "Settings")
                 }
             }
 
@@ -238,6 +244,41 @@ fun GalleryScreen(onEditImage: (Uri) -> Unit, onCollage: () -> Unit) {
                         Spacer(Modifier.height(8.dp))
                     }
                 }
+            },
+        )
+    }
+
+    if (showSettings.value) {
+        AlertDialog(
+            onDismissRequest = { showSettings.value = false },
+            title = { Text("Settings") },
+            text = {
+                Column {
+                    Text(
+                        "Picxel ${OtaUpdateManager.installedVersionName()} (build ${OtaUpdateManager.installedVersionCode()})",
+                        color = PicxelColors.TextPrimary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(onClick = {
+                        otaStatus.value = "Checking for updates…"
+                        scope.launch {
+                            val result = OtaUpdateManager.check(explicit = true)
+                            otaStatus.value = when (result) {
+                                is OtaUpdateManager.OtaState.UpToDate -> "You are on the latest version."
+                                is OtaUpdateManager.OtaState.Available -> "Update ${result.info.versionName} is available — the download sheet is open."
+                                is OtaUpdateManager.OtaState.Failed -> result.message
+                                else -> ""
+                            }
+                        }
+                    }) { Text("Check for updates") }
+                    if (otaStatus.value.isNotEmpty()) {
+                        Text(otaStatus.value, color = PicxelColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettings.value = false }) { Text("Close") }
             },
         )
     }
