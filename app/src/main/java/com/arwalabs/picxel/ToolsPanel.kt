@@ -229,7 +229,7 @@ fun ToolsPanel(vm: EditorViewModel, activeTool: MutableState<String?>, bridge: T
                 "adjust" -> AdjustToolPanel(vm)
                 "enhance" -> EnhanceToolPanel(vm)
                 "tiltshift" -> TiltShiftToolPanel(vm)
-                "perspective" -> PerspectiveToolPanel(vm, bridge)
+                "perspective" -> PerspectiveToolPanel(vm, bridge, onBackToCrop = { activeTool.value = "crop" })
                 "resize" -> ResizeToolPanel(vm)
                 "fliprotate" -> FlipRotateToolPanel(vm)
                 "ai_enhance" -> AiEnhanceToolPanel(vm)

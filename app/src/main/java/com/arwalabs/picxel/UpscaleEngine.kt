@@ -126,6 +126,6 @@ class UpscaleEngine {
         c.drawBitmap(scaled, 0f, 0f, p)
         if (scaled !== enhanced) scaled.recycle()
         onProgress(100)
-        enhanced
+        return enhanced
     }
 }

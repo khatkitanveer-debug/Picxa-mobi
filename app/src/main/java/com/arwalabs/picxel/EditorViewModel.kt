@@ -634,7 +634,7 @@ class EditorViewModel : ViewModel() {
                 bridge.rgbaBytesToBitmap(out, w, h)
             }
             is EditOp.AiUpscale -> {
-                val up = upscaleEngine.upscaleX2(base, scale = 2, onStatus = onStatus) { }
+                val up = upscaleEngine.upscaleX2(base, scale = 2, onProgress = { }, onStatus = onStatus)
                 val down = Bitmap.createScaledBitmap(up, w, h, true)
                 if (down !== up) up.recycle()
                 down
