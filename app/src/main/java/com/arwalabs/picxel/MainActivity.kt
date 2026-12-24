@@ -52,14 +52,7 @@ class PicxelApp : Application() {
     override fun onCreate() {
         super.onCreate()
         AppContext.init(this)
-        // Unpack bundled offline ONNX models on a background thread so
-        // Remove BG, AI Enhance and Object Remove work immediately offline.
-        Thread({
-            runCatching { AiModelManager(applicationContext).extractAllBundled() }
-        }, "picxel-model-unpack").apply {
-            isDaemon = true
-            start()
-        }
+        // Heavy AI runs online (see OnlineAi.kt) — nothing to unpack at start.
     }
 }
 
@@ -126,6 +119,7 @@ fun PicxelApp(hasIncoming: Boolean = false) {
                         nav.navigate("editor")
                     },
                     onCollage = { nav.navigate("collage") },
+                    onAiSettings = { nav.navigate("ai_settings") },
                 )
             }
             composable("editor") {
@@ -134,6 +128,9 @@ fun PicxelApp(hasIncoming: Boolean = false) {
             }
             composable("collage") {
                 CollageScreen(onBack = { nav.popBackStack() })
+            }
+            composable("ai_settings") {
+                AiSettingsScreen(onBack = { nav.popBackStack() })
             }
         }
         }

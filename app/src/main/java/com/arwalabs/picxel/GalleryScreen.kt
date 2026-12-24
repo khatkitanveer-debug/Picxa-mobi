@@ -66,7 +66,7 @@ data class GalleryItem(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun GalleryScreen(onEditImage: (Uri) -> Unit, onCollage: () -> Unit) {
+fun GalleryScreen(onEditImage: (Uri) -> Unit, onCollage: () -> Unit, onAiSettings: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val items = remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
@@ -260,6 +260,10 @@ fun GalleryScreen(onEditImage: (Uri) -> Unit, onCollage: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.height(10.dp))
+                    TextButton(onClick = {
+                        showSettings.value = false
+                        onAiSettings()
+                    }) { Text("AI Settings (Remove BG / Enhance endpoints)") }
                     TextButton(onClick = {
                         otaStatus.value = "Checking for updates…"
                         scope.launch {

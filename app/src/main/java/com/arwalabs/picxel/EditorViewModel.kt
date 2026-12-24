@@ -18,7 +18,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -237,6 +239,21 @@ class EditorViewModel : ViewModel() {
     val canUndo = mutableStateOf(false)
     val canRedo = mutableStateOf(false)
 
+    /** Live status of the running online AI op (Remove BG / AI Enhance). */
+    val aiStatus = mutableStateOf("")
+    val aiRunning = mutableStateOf(false)
+
+    private var aiJob: Job? = null
+
+    /** Cancel the running online AI op (Remove BG / AI Enhance). */
+    fun cancelAi() {
+        aiJob?.cancel()
+        aiJob = null
+    }
+
+    /** True when there is anything worth saving (used by the exit guard). */
+    fun hasUnsavedEdits(): Boolean = ops.isNotEmpty() || overlays.isNotEmpty()
+
     /** Transient operation rendered in the preview only (live slider feedback). */
     private var previewOp = mutableStateOf<EditOp?>(null)
 
@@ -264,9 +281,9 @@ class EditorViewModel : ViewModel() {
     private val undoStack = ArrayDeque<Snap>()
     private val redoStack = ArrayDeque<Snap>()
 
-    private val bgEngine by lazy { BgRemoverEngine(AppContext.get()) }
+    private val bgEngine by lazy { BgRemoverEngine() }
     private val objEngine by lazy { ObjectRemoverEngine(AppContext.get()) }
-    private val upscaleEngine by lazy { UpscaleEngine(AppContext.get()) }
+    private val upscaleEngine by lazy { UpscaleEngine() }
 
     companion object {
         const val PROXY_MAX = 1440
@@ -366,9 +383,22 @@ class EditorViewModel : ViewModel() {
 
     /** Take an undo snapshot, then apply + record the op on the proxy. */
     fun commit(op: EditOp) {
+        doCommit(op, onStatus = null)
+    }
+
+    /**
+     * Commit an online AI op with live status text ("Uploading…",
+     * "Enhancing…") and a cancellable job — pair with [cancelAi].
+     */
+    fun commitAi(op: EditOp, onStatus: (String) -> Unit) {
+        doCommit(op, onStatus)
+    }
+
+    private fun doCommit(op: EditOp, onStatus: ((String) -> Unit)?) {
         if (proxy.value == null || busy.value) return
         busy.value = true
-        viewModelScope.launch(Dispatchers.Default) {
+        if (onStatus != null) aiRunning.value = true
+        val job = viewModelScope.launch(Dispatchers.Default) {
             var pushedSnap = false
             try {
                 undoStack.addLast(snapshot())
@@ -376,7 +406,7 @@ class EditorViewModel : ViewModel() {
                 if (undoStack.size > 10) undoStack.removeFirst()
                 redoStack.clear()
                 val p = proxy.value ?: return@launch
-                val updated = applyOp(p, op)
+                val updated = applyOp(p, op, onStatus ?: { })
                 proxy.value = updated
                 ops.add(op)
                 previewOp.value = null
@@ -384,7 +414,9 @@ class EditorViewModel : ViewModel() {
                 refreshFlags()
                 recompose()
             } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
+                if (pushedSnap && undoStack.isNotEmpty()) undoStack.removeLast()
+                statusText.value = "Cancelled"
+                refreshFlags()
             } catch (t: OutOfMemoryError) {
                 if (pushedSnap && undoStack.isNotEmpty()) undoStack.removeLast()
                 Log.e(TAG, "op out of memory: ${op.label()}", t)
@@ -397,8 +429,13 @@ class EditorViewModel : ViewModel() {
                 refreshFlags()
             } finally {
                 busy.value = false
+                if (onStatus != null) {
+                    aiRunning.value = false
+                    aiStatus.value = ""
+                }
             }
         }
+        if (onStatus != null) aiJob = job
     }
 
     fun undo() {
@@ -450,7 +487,7 @@ class EditorViewModel : ViewModel() {
 
     // ------------------------------------------------------- apply engine
 
-    private suspend fun applyOp(base: Bitmap, op: EditOp): Bitmap = withContext(Dispatchers.Default) {
+    private suspend fun applyOp(base: Bitmap, op: EditOp, onStatus: (String) -> Unit = { }): Bitmap = withContext(Dispatchers.Default) {
         val w = base.width
         val h = base.height
         val bridge = PicxelRustBridge
@@ -597,13 +634,13 @@ class EditorViewModel : ViewModel() {
                 bridge.rgbaBytesToBitmap(out, w, h)
             }
             is EditOp.AiUpscale -> {
-                val up = upscaleEngine.upscaleX2(base) { }
+                val up = upscaleEngine.upscaleX2(base, scale = 2, onStatus = onStatus) { }
                 val down = Bitmap.createScaledBitmap(up, w, h, true)
                 if (down !== up) up.recycle()
                 down
             }
             is EditOp.AiRemoveBg -> {
-                bgEngine.removeBackground(base, AiModels.byId(op.modelId), refine = true) { }
+                bgEngine.removeBackground(base, refine = true, onStatus = onStatus) { }
             }
             is EditOp.AiRemoveObject -> {
                 val mask = scaledAsset(op.maskIndex, w, h)

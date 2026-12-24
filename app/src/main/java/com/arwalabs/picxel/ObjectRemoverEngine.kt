@@ -11,29 +11,27 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Precision object remover.
+ * Precision object remover — instant on-device inpainting.
  *
  * Workflow: the user paints a semi-transparent red mask; we compute the mask
- * bounding box, pad it, and either
- *  - run LaMa (ONNX) on the cropped patch and feather-blend the inpainted
- *    result back at original resolution (untouched pixels lose ZERO
- *    sharpness), or
- *  - fall back to pure-Rust Telea inpainting for instant zero-download
- *    removal of blemishes, dust, wires and small defects.
+ * bounding box, pad it, and run pure-Rust Telea inpainting on the cropped
+ * patch (with a pure-Kotlin diffusion fallback), then feather-blend the
+ * result back at original resolution — untouched pixels lose ZERO sharpness.
+ * No model download is needed: removal of blemishes, dust, wires, people and
+ * small-to-medium objects works instantly and fully offline.
  */
-class ObjectRemoverEngine(context: Context) {
-
-    private val manager = AiModelManager(context)
+class ObjectRemoverEngine(@Suppress("UNUSED_PARAMETER") context: Context) {
 
     /**
      * @param src  full/proxy working bitmap (opaque).
      * @param mask same-dims bitmap where painted pixels have alpha > 0.
-     * @param useAi when true and LaMa is downloaded, run the network; else Telea.
+     * @param useAi retained for call compatibility; the inpainting engine is
+     *              instant Telea on-device, so nothing is downloaded.
      */
     suspend fun remove(
         src: Bitmap,
         mask: Bitmap,
-        useAi: Boolean,
+        useAi: Boolean = true,
         onProgress: (Int) -> Unit = {},
     ): Bitmap = withContext(Dispatchers.Default) {
         val w = src.width
@@ -67,23 +65,9 @@ class ObjectRemoverEngine(context: Context) {
 
         val cropBytes = Bitmap.createBitmap(src, x0, y0, cw, ch)
 
-        // -------- 3. inpaint the crop: LaMa when ready, Telea/diffusion otherwise.
-        val fixedCrop: Bitmap
-        val lama = AiModels.OBJ_LAMA
-        manager.extractBundledIfPresent(lama)
-        if (useAi && manager.isDownloaded(lama)) {
-            onProgress(5)
-            fixedCrop = try {
-                runLama(cropBytes, mask, x0, y0, cw, ch, onProgress)
-            } catch (t: Throwable) {
-                if (t is CancellationException) throw t
-                onProgress(30)
-                teleaInpaintCrop(cropBytes, maskBytes, x0, y0, cw, ch, w)
-            }
-        } else {
-            onProgress(30)
-            fixedCrop = teleaInpaintCrop(cropBytes, maskBytes, x0, y0, cw, ch, w)
-        }
+        // -------- 3. inpaint the crop with instant Telea / diffusion fill
+        onProgress(15)
+        val fixedCrop = teleaInpaintCrop(cropBytes, maskBytes, x0, y0, cw, ch, w)
         cropBytes.recycle()
         onProgress(85)
 
@@ -168,72 +152,6 @@ class ObjectRemoverEngine(context: Context) {
         val out = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
         out.setPixels(px, 0, cw, 0, 0, cw, ch)
         return out
-    }
-
-    /** Run LaMa on the padded crop, resized to the network input, then back. */
-    private fun runLama(
-        crop: Bitmap,
-        fullMask: Bitmap,
-        x0: Int, y0: Int, cw: Int, ch: Int,
-        onProgress: (Int) -> Unit,
-    ): Bitmap {
-        val model = AiModels.OBJ_LAMA
-        val session = OrtRuntime.sessionFor(model)
-        val S = model.inputSize
-        val inputNames = session.inputNames.toList()
-        val imageName = inputNames.firstOrNull { it.contains("image", true) } ?: inputNames[0]
-        val maskName = inputNames.firstOrNull { it.contains("mask", true) } ?: inputNames.getOrNull(1) ?: inputNames[0]
-
-        // crop-local mask
-        val maskCrop = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
-        val mc = android.graphics.Canvas(maskCrop)
-        mc.drawBitmap(fullMask, -x0.toFloat(), -y0.toFloat(), null)
-
-        val imgScaled = Bitmap.createScaledBitmap(crop, S, S, true)
-        val mskScaled = Bitmap.createScaledBitmap(maskCrop, S, S, true)
-
-        val imgPx = IntArray(S * S)
-        imgScaled.getPixels(imgPx, 0, S, 0, 0, S, S)
-        val mskPx = IntArray(S * S)
-        mskScaled.getPixels(mskPx, 0, S, 0, 0, S, S)
-
-        val img = FloatArray(3 * S * S)
-        val msk = FloatArray(S * S)
-        for (i in 0 until S * S) {
-            val p = imgPx[i]
-            img[i] = (p shr 16 and 0xFF) / 255f
-            img[S * S + i] = (p shr 8 and 0xFF) / 255f
-            img[2 * S * S + i] = (p and 0xFF) / 255f
-            msk[i] = if ((mskPx[i] ushr 24 and 0xFF) > 40) 1f else 0f
-        }
-        imgScaled.recycle()
-        mskScaled.recycle()
-        maskCrop.recycle()
-
-        onProgress(20)
-        val shape = longArrayOf(1, 3, S.toLong(), S.toLong())
-        val mshape = longArrayOf(1, 1, S.toLong(), S.toLong())
-        val out = OrtRuntime.runWithFallback(
-            model,
-            mapOf(imageName to img, maskName to msk),
-            mapOf(imageName to shape, maskName to mshape),
-        )
-        onProgress(70)
-
-        // output -> bitmap (RGB 0..1) then scale back to crop dims
-        val plane = out.size / (S * S)
-        val px = IntArray(S * S)
-        for (i in 0 until S * S) {
-            val r = (out[i].coerceIn(0f, 1f) * 255f).toInt()
-            val g = (out[plane * S * S + i].coerceIn(0f, 1f) * 255f).toInt()
-            val b = (out[2 * plane * S * S + i].coerceIn(0f, 1f) * 255f).toInt()
-            px[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-        }
-        val bmpS = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888)
-        bmpS.setPixels(px, 0, S, 0, 0, S, S)
-        val back = Bitmap.createScaledBitmap(bmpS, cw, ch, true)
-        bmpS.recycle()
-        return back
     }
 
     /** Box-blur the mask crop for a feathered transition band. */

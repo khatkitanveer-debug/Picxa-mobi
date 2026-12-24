@@ -66,7 +66,6 @@ import kotlinx.coroutines.launch
 fun ObjectRemoveScreen(uri: String, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val engine = remember { ObjectRemoverEngine(AppContext.get()) }
-    val manager = remember { AiModelManager(AppContext.get()) }
 
     val source = remember { mutableStateOf<Bitmap?>(null) }
     val mask = remember { mutableStateOf<Bitmap?>(null) }
@@ -234,7 +233,7 @@ fun ObjectRemoveScreen(uri: String, onBack: () -> Unit) {
                         CircularProgressIndicator(color = PicxelColors.Accent)
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            if (manager.isDownloaded(AiModels.OBJ_LAMA)) "LaMa inpainting…" else "Telea inpainting (instant)",
+                            "Telea inpainting (instant)",
                             color = PicxelColors.TextPrimary,
                             fontSize = 12.sp,
                         )
@@ -271,7 +270,7 @@ fun ObjectRemoveScreen(uri: String, onBack: () -> Unit) {
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        if (manager.isDownloaded(AiModels.OBJ_LAMA)) "Engine: LaMa (AI)" else "Engine: Telea (instant)",
+                        "Engine: Telea (instant, offline)",
                         color = PicxelColors.TextSecondary,
                         fontSize = 11.sp,
                         modifier = Modifier.weight(1f),
@@ -289,8 +288,8 @@ fun ObjectRemoveScreen(uri: String, onBack: () -> Unit) {
             text = {
                 Text(
                     "Paint a red mask over the object you want gone. Tap Remove:\n\n" +
-                        "- Instant mode (Telea inpainting, pure Rust) removes small defects, dust, wires and text right away.\n" +
-                        "- When the LaMa model is downloaded, large objects are reconstructed seamlessly.\n\n" +
+                        "The instant Telea inpainting engine (pure Rust, fully offline) fills the masked area from the " +
+                        "surrounding pixels - great for small defects, dust, wires, text and small-to-medium objects.\n\n" +
                         "Only pixels inside the padded mask box are touched - the rest of the photo keeps full original sharpness.",
                 )
             },

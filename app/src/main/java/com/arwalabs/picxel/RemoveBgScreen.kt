@@ -9,7 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,12 +24,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -41,61 +39,61 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 /**
  * Studio-grade background removal & replacement:
- *  - Fast / Ultra model chips with download progress
- *  - Eraser / Restore brush on the cutout alpha
- *  - Background tabs: Transparent | Color | Gradient | Blur | Camera Roll
- *  - Shadow toggle, ratio presets, instant PNG download
+ *  - One tap calls the high-accuracy ONLINE matting model (BRIA RMBG-2.0
+ *    class via a free public Space) with live status text, a working Cancel
+ *    button and real error messages — never a blank screen or silent no-op.
+ *  - Background Changer bar right after the cutout: Transparent
+ *    (checkerboard), White, Black, Ice Blue, solid palette + custom color
+ *    picker, gradient swatches — with Apply / Reset.
+ *  - Eraser / Restore brush on the cutout alpha, drop shadow, ratio presets,
+ *    instant PNG download. The checkerboard is shown ONLY here for
+ *    transparent cutouts; the main editor canvas stays plain matte gray.
  */
 @Composable
 fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val manager = remember { AiModelManager(AppContext.get()) }
-    val engine = remember { BgRemoverEngine(AppContext.get()) }
-    val model = remember { mutableStateOf(AiModels.BG_FAST) }
-    val progress = remember { mutableStateOf(0f) }
+    val engine = remember { BgRemoverEngine() }
     val status = remember { mutableStateOf("") }
     val running = remember { mutableStateOf(false) }
     val error = remember { mutableStateOf<String?>(null) }
+    var removalJob by remember { mutableStateOf<Job?>(null) }
 
     val source = remember { mutableStateOf<Bitmap?>(null) }
     val cutout = remember { mutableStateOf<Bitmap?>(null) }
     val display = remember { mutableStateOf<Bitmap?>(null) }
-    val bgTab = remember { mutableStateOf("transparent") }
+    val bgKind = remember { mutableStateOf("transparent") } // transparent | color | gradient | blur | photo
     val bgColor = remember { mutableStateOf("#FFFFFF") }
-    val bgGradient = remember { mutableStateOf(0) }
+    val customHue = remember { mutableFloatStateOf(203f) }
+    val customSat = remember { mutableFloatStateOf(0.9f) }
+    val bgGradient = remember { mutableIntStateOf(0) }
     val shadow = remember { mutableStateOf(true) }
     val showSaveDialog = remember { mutableStateOf(false) }
     val savedMsg = remember { mutableStateOf("") }
     val exportBusy = remember { mutableStateOf(false) }
-    val download = remember { ModelDownloadController() }
 
-    val brushMode = remember { mutableStateOf("erase") } // erase | restore
+    val brushMode = remember { mutableStateOf("view") } // view | erase | restore
     val brushSize = remember { mutableFloatStateOf(0.06f) }
     val brushTick = remember { mutableStateOf(0) }
     val canvasState = remember { EditorCanvasState() }
@@ -109,14 +107,13 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                 if (bmp != null) {
                     photoBitmap.value?.recycle()
                     photoBitmap.value = bmp
-                    bgTab.value = "photo"
+                    bgKind.value = "photo"
                 }
             }
         }
     }
 
     LaunchedEffect(uri) {
-        withContext(Dispatchers.IO) { manager.extractBundledIfPresent(AiModels.BG_FAST) }
         source.value = withContext(Dispatchers.IO) { PicxelRustBridge.decodeUri(Uri.parse(uri), 1440) }
     }
 
@@ -130,19 +127,20 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
             val h = cut.height
             val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val c = android.graphics.Canvas(out)
-            val tab = bgTab.value
-            when (tab) {
-                "transparent" -> { /* checkerboard drawn in UI */ }
+            val kind = bgKind.value
+            when (kind) {
+                "transparent" -> { /* checkerboard drawn in UI only */ }
                 "color" -> c.drawColor(android.graphics.Color.parseColor(bgColor.value))
                 "gradient" -> {
                     val pairs = listOf(
+                        intArrayOf(0xFF7DD3FC.toInt(), 0xFF0EA5E9.toInt()),  // ice blue
                         intArrayOf(0xFF6A11CB.toInt(), 0xFF2575FC.toInt()),
                         intArrayOf(0xFFF7971E.toInt(), 0xFFFFD200.toInt()),
                         intArrayOf(0xFF11998E.toInt(), 0xFF38EF7D.toInt()),
                         intArrayOf(0xFFEE0979.toInt(), 0xFFFF6A00.toInt()),
                         intArrayOf(0xFF396AFC.toInt(), 0xFF2948FF.toInt()),
                     )
-                    val p = pairs[bgGradient.value % pairs.size]
+                    val p = pairs[bgGradient.intValue % pairs.size]
                     val paint = Paint().apply {
                         shader = android.graphics.LinearGradient(
                             0f, 0f, w.toFloat(), h.toFloat(),
@@ -186,7 +184,7 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
             }
             // subject
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            if (shadow.value && tab != "transparent") {
+            if (shadow.value && kind != "transparent") {
                 c.save()
                 val sp = Paint(paint).apply {
                     setShadowLayer(h * 0.02f, 0f, h * 0.012f, 0x66000000)
@@ -202,7 +200,10 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(cutout.value, bgTab.value, bgColor.value, bgGradient.value, shadow.value, brushTick.value, photoBitmap.value, ratioIdx.value) {
+    LaunchedEffect(
+        cutout.value, bgKind.value, bgColor.value, bgGradient.intValue,
+        shadow.value, brushTick.value, photoBitmap.value, ratioIdx.value,
+    ) {
         composeDisplay()
     }
 
@@ -211,15 +212,13 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
         running.value = true
         error.value = null
         status.value = "Preparing…"
-        scope.launch {
+        removalJob = scope.launch {
             try {
-                val result = engine.removeBackground(src, model.value, refine = true) { p ->
-                    progress.value = p.toFloat()
-                    status.value = if (p < 70) "Cutting out the subject…" else "Refining edges…"
-                }
+                val result = engine.removeBackground(src, refine = true, onStatus = { status.value = it })
                 cutout.value = result
+                status.value = ""
             } catch (e: CancellationException) {
-                // cancelled by the user / caller — not an error
+                // cancelled by the user — not an error
             } catch (e: Exception) {
                 error.value = e.message ?: "Removal failed — try again"
             } finally {
@@ -249,6 +248,11 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
         }
         c.drawPoint(nx * w, ny * h, paint)
         brushTick.value++
+    }
+
+    fun selectColor(hex: String) {
+        bgKind.value = "color"
+        bgColor.value = hex
     }
 
     Box(Modifier.fillMaxSize().background(PicxelColors.Background)) {
@@ -282,12 +286,12 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                 )
             }
 
-            // canvas
+            // canvas — checkerboard ONLY for the transparent cutout view
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 EditorCanvas(
                     bitmap = display.value ?: source.value,
                     state = canvasState,
-                    checkerboard = bgTab.value == "transparent",
+                    checkerboard = cutout.value != null && bgKind.value == "transparent",
                     allowPanZoom = brushMode.value == "view",
                     onTap = { nx, ny ->
                         if (cutout.value != null && brushMode.value != "view") paintCutout(nx, ny)
@@ -306,8 +310,29 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                     ) {
                         CircularProgressIndicator(color = PicxelColors.Accent)
                         Spacer(Modifier.height(8.dp))
-                        Text("${progress.value.toInt()}%", color = PicxelColors.TextPrimary)
-                        Text(status.value, color = PicxelColors.TextSecondary, fontSize = 11.sp)
+                        Text(
+                            status.value.ifEmpty { "Removing background…" },
+                            color = PicxelColors.TextPrimary,
+                            fontSize = 12.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            onClick = {
+                                removalJob?.cancel()
+                                removalJob = null
+                            },
+                            shape = RoundedCornerShape(20.dp),
+                            color = PicxelColors.PanelRaised,
+                            border = BorderStroke(1.dp, PicxelColors.Divider),
+                        ) {
+                            Text(
+                                "Cancel",
+                                color = PicxelColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                            )
+                        }
                     }
                 }
                 error.value?.let { msg ->
@@ -324,7 +349,7 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                 }
             }
 
-            // bottom controls: matte Picsart Pro sheet with 16dp top corners
+            // bottom controls: matte Picsart Pro sheet
             Surface(
                 shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                 color = PicxelColors.Panel,
@@ -333,143 +358,218 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp)) {
-                // model chips
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(AiModels.BG_FAST, AiModels.BG_ULTRA).forEach { m ->
-                        FilterChip(
-                            selected = model.value.id == m.id,
-                            onClick = { model.value = m },
-                            label = { Text(m.displayName, fontSize = 11.sp) },
-                        )
-                    }
-                    if (manager.isDownloaded(model.value)) {
-                        Text("ready", color = PicxelColors.Ok, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterVertically))
-                    } else {
-                        Text("${model.value.sizeBytes / 1_000_000} MB", color = PicxelColors.TextSecondary, fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterVertically))
-                    }
-                }
-                Text(
-                    AiModels.byId(model.value.id).description,
-                    color = PicxelColors.TextSecondary,
-                    fontSize = 11.sp,
-                )
-                Spacer(Modifier.height(8.dp))
-
-                // brush row
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("view", "erase", "restore").forEach { m ->
-                        FilterChip(
-                            selected = brushMode.value == m,
-                            onClick = { brushMode.value = m },
-                            label = {
-                                Text(
-                                    when (m) {
-                                        "view" -> "View"
-                                        "erase" -> "Eraser"
-                                        else -> "Restore"
-                                    },
-                                    fontSize = 11.sp,
-                                )
-                            },
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Slider(
-                        value = brushSize.value,
-                        onValueChange = { brushSize.value = it },
-                        valueRange = 0.02f..0.2f,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                // background tabs
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("transparent", "color", "gradient", "blur", "photo").forEach { tab ->
-                        FilterChip(
-                            selected = bgTab.value == tab,
-                            onClick = {
-                                bgTab.value = tab
-                                if (tab == "photo" && photoBitmap.value == null) {
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }
-                            },
-                            label = {
-                                Text(
-                                    when (tab) {
-                                        "transparent" -> "Transparent"
-                                        "color" -> "Color"
-                                        "gradient" -> "Gradient"
-                                        "photo" -> "Camera roll"
-                                        else -> "Blur"
-                                    },
-                                    fontSize = 11.sp,
-                                )
-                            },
-                        )
-                    }
-                }
-                when (bgTab.value) {
-                    "color" -> {
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("#FFFFFF", "#000000", "#F5F5F5", "#1A237E", "#B71C1C", "#E8F5E9", "#FFF3E0").forEach { col ->
-                                FilterChip(
-                                    selected = bgColor.value == col,
-                                    onClick = { bgColor.value = col },
-                                    label = { Text(col, fontSize = 10.sp) },
-                                )
-                            }
-                        }
-                    }
-                    "gradient" -> {
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            (0..4).forEach { g ->
-                                FilterChip(
-                                    selected = bgGradient.value == g,
-                                    onClick = { bgGradient.value = g },
-                                    label = { Text("Style ${g + 1}", fontSize = 11.sp) },
-                                )
-                            }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Original", "1:1", "4:5", "16:9", "9:16").forEachIndexed { i, label ->
-                        FilterChip(
-                            selected = ratioIdx.value == i,
-                            onClick = { ratioIdx.value = i },
-                            label = { Text(label, fontSize = 10.sp) },
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = shadow.value, onClick = { shadow.value = !shadow.value }, label = { Text("Drop shadow", fontSize = 11.sp) })
-                    Spacer(Modifier.weight(1f))
                     if (cutout.value == null) {
-                        val ready = manager.isDownloaded(model.value)
-                        ActionButton(
-                            if (ready) "Remove BG" else "Fetch model & remove",
-                            enabled = !running.value,
-                        ) {
-                            if (manager.isDownloaded(model.value)) {
-                                runRemoval()
-                            } else {
-                                download.start(model.value, scope, manager) { runRemoval() }
-                            }
-                        }
-                    } else {
-                        ActionButton("Re-run", enabled = !running.value) {
+                        Text(
+                            "Removes the background with the high-accuracy online matting model " +
+                                "(BRIA RMBG-2.0 class — hair, fur and clothing edges preserved).",
+                            color = PicxelColors.TextSecondary,
+                            fontSize = 11.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        ActionButton("Remove background", enabled = !running.value && source.value != null) {
                             runRemoval()
                         }
+                    } else {
+                        // brush row
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("view", "erase", "restore").forEach { m ->
+                                FilterChip(
+                                    selected = brushMode.value == m,
+                                    onClick = { brushMode.value = m },
+                                    label = {
+                                        Text(
+                                            when (m) {
+                                                "view" -> "View"
+                                                "erase" -> "Eraser"
+                                                else -> "Restore"
+                                            },
+                                            fontSize = 11.sp,
+                                        )
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Slider(
+                                value = brushSize.value,
+                                onValueChange = { brushSize.value = it },
+                                valueRange = 0.02f..0.2f,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+
+                        // ------- Background Changer bar
+                        Text(
+                            "Background",
+                            color = PicxelColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            // Transparent (checkerboard swatch)
+                            BgSwatch(
+                                selected = bgKind.value == "transparent",
+                                onClick = { bgKind.value = "transparent" },
+                            ) {
+                                Canvas(Modifier.size(30.dp)) {
+                                    val cell = size.width / 4f
+                                    var x = 0f
+                                    while (x < size.width) {
+                                        var y = 0f
+                                        while (y < size.height) {
+                                            drawRect(
+                                                color = if (((x / cell + y / cell).toInt() % 2) == 0)
+                                                    Color(0xFFB9B9C0) else Color(0xFF6E6E76),
+                                                topLeft = androidx.compose.ui.geometry.Offset(x, y),
+                                                size = androidx.compose.ui.geometry.Size(cell, cell),
+                                            )
+                                            y += cell
+                                        }
+                                        x += cell
+                                    }
+                                }
+                            }
+                            // solid swatches
+                            listOf(
+                                "#FFFFFF" to "White",
+                                "#000000" to "Black",
+                                "#7DD3FC" to "Ice Blue",
+                                "#0EA5E9" to "Sky",
+                                "#F43F5E" to "Rose",
+                                "#22C55E" to "Green",
+                                "#F59E0B" to "Amber",
+                                "#8B5CF6" to "Violet",
+                            ).forEach { (hex, name) ->
+                                BgSwatch(
+                                    selected = bgKind.value == "color" && bgColor.value == hex,
+                                    onClick = { selectColor(hex) },
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(30.dp)
+                                            .background(androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(hex)), RoundedCornerShape(15.dp)),
+                                    )
+                                }
+                            }
+                            // gradient swatches
+                            listOf(
+                                listOf(Color(0xFF7DD3FC), Color(0xFF0EA5E9)),
+                                listOf(Color(0xFF6A11CB), Color(0xFF2575FC)),
+                                listOf(Color(0xFFF7971E), Color(0xFFFFD200)),
+                                listOf(Color(0xFF11998E), Color(0xFF38EF7D)),
+                                listOf(Color(0xFFEE0979), Color(0xFFFF6A00)),
+                                listOf(Color(0xFF396AFC), Color(0xFF2948FF)),
+                            ).forEachIndexed { gi, colors ->
+                                BgSwatch(
+                                    selected = bgKind.value == "gradient" && bgGradient.intValue == gi,
+                                    onClick = {
+                                        bgKind.value = "gradient"
+                                        bgGradient.intValue = gi
+                                    },
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(30.dp)
+                                            .background(
+                                                Brush.linearGradient(colors),
+                                                RoundedCornerShape(15.dp),
+                                            ),
+                                    )
+                                }
+                            }
+                            // photo background
+                            BgSwatch(
+                                selected = bgKind.value == "photo",
+                                onClick = {
+                                    bgKind.value = "photo"
+                                    if (photoBitmap.value == null) {
+                                        photoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    PicxelIcons.Resize,
+                                    contentDescription = "Photo background",
+                                    tint = PicxelColors.TextPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+
+                        // custom color picker (hue + saturation) for solid fills
+                        if (bgKind.value == "color") {
+                            Spacer(Modifier.height(8.dp))
+                            Text("Custom color", color = PicxelColors.TextSecondary, fontSize = 11.sp)
+                            Slider(
+                                value = customHue.value,
+                                onValueChange = {
+                                    customHue.value = it
+                                    bgColor.value = hslToHex(it, customSat.value)
+                                },
+                                valueRange = 0f..360f,
+                                colors = androidx.compose.material3.SliderDefaults.colors(
+                                    thumbColor = PicxelColors.Accent,
+                                    activeTrackColor = PicxelColors.Accent,
+                                    inactiveTrackColor = PicxelColors.Divider,
+                                ),
+                            )
+                            Slider(
+                                value = customSat.value,
+                                onValueChange = {
+                                    customSat.value = it
+                                    bgColor.value = hslToHex(customHue.value, it)
+                                },
+                                valueRange = 0.1f..1f,
+                            )
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+
+                        // ratio presets
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("Original", "1:1", "4:5", "16:9", "9:16").forEachIndexed { i, label ->
+                                FilterChip(
+                                    selected = ratioIdx.value == i,
+                                    onClick = { ratioIdx.value = i },
+                                    label = { Text(label, fontSize = 10.sp) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = shadow.value, onClick = { shadow.value = !shadow.value }, label = { Text("Drop shadow", fontSize = 11.sp) })
+                            Spacer(Modifier.weight(1f))
+                            ActionButton("Reset") {
+                                bgKind.value = "transparent"
+                                bgColor.value = "#FFFFFF"
+                                bgGradient.intValue = 0
+                                ratioIdx.value = 0
+                                shadow.value = true
+                            }
+                            ActionButton("Apply") {
+                                // the preview IS the composition; Apply persists the choice
+                                scope.launch { composeDisplay() }
+                                savedMsg.value = "Background applied"
+                                status.value = ""
+                            }
+                            ActionButton("Re-run", enabled = !running.value) {
+                                runRemoval()
+                            }
+                        }
                     }
-                }
                 }
             }
         }
     }
-
-    ModelDownloadSheet(download)
 
     if (showSaveDialog.value) {
         AlertDialog(
@@ -518,6 +618,40 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
             },
         )
     }
+}
+
+/** Circular background swatch with an ice-blue ring when selected. */
+@Composable
+private fun BgSwatch(
+    selected: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(42.dp)
+            .clickable { onClick() }
+            .then(
+                if (selected) {
+                    Modifier
+                        .border(2.dp, PicxelColors.Accent, RoundedCornerShape(21.dp))
+                        .background(PicxelColors.PanelRaised, RoundedCornerShape(21.dp))
+                } else {
+                    Modifier
+                        .border(1.dp, PicxelColors.Divider, RoundedCornerShape(21.dp))
+                        .background(PicxelColors.PanelRaised, RoundedCornerShape(21.dp))
+                },
+            ),
+    ) {
+        content()
+    }
+}
+
+/** Hue/saturation slider pair -> #RRGGBB hex (L fixed at 0.62). */
+private fun hslToHex(hue: Float, sat: Float): String {
+    val c = android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, 0.62f))
+    return "#%06X".format(c and 0xFFFFFF)
 }
 
 /** Cover-fit and center-crop the composed image to an export aspect preset (0 = original). */

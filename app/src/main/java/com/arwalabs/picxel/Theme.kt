@@ -7,24 +7,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 // ---------------------------------------------------------------------------
-// Picxel design language: authentic Picsart Pro deep matte dark editor.
-// #0D0D0F canvas, #18181B floating sheets, #1E1E22 raised pills,
-// #27272A hairline borders, #E11D8F / #D946EF magenta-purple accents.
+// Picxel design language: Picsart Pro deep matte dark editor with an Ice Blue
+// accent. #121212 app background, #181818 canvas, #1C1C1E floating sheets,
+// #242424 raised pills, #2C2C30 hairline borders, #38BDF8 / #7DD3FC ice blue
+// active accents. Inactive icons/labels stay neutral white/gray — only the
+// tapped element highlights.
 // ---------------------------------------------------------------------------
 
 object PicxelColors {
-    const val AccentHex = "#E11D8F"
-    val Background = Color(0xFF0D0D0F)
-    val Canvas = Color(0xFF0D0D0F)
-    val Panel = Color(0xFF18181B)
-    val PanelRaised = Color(0xFF1E1E22)
-    val Divider = Color(0xFF27272A)
-    val BorderStrong = Color(0xFF2E2E34)
-    val TextPrimary = Color(0xFFF5F5F7)
+    const val AccentHex = "#7DD3FC"
+    val Background = Color(0xFF121212)
+    val Canvas = Color(0xFF181818)       // plain matte dark gray canvas
+    val Panel = Color(0xFF1C1C1E)
+    val PanelRaised = Color(0xFF242424)
+    val Divider = Color(0xFF2C2C30)
+    val BorderStrong = Color(0xFF34343A)
+    val TextPrimary = Color(0xFFE4E4E7)
     val TextSecondary = Color(0xFFA1A1AA)
-    val Accent = Color(0xFFE11D8F)       // Picsart magenta
-    val AccentSoft = Color(0xFFD946EF)   // vivid orchid-purple
-    val AiPurple = Color(0xFF9333EA)     // AI badge gradient partner
+    val Accent = Color(0xFF38BDF8)       // Ice Blue — active elements only
+    val AccentSoft = Color(0xFF7DD3FC)   // lighter ice blue for gradients
+    val AiBlue = Color(0xFF0EA5E9)       // AI badge gradient partner
     val Danger = Color(0xFFEF4444)
     val Ok = Color(0xFF4ADE80)
     val MaskRed = Color(0x80E11D48)      // semi-transparent red object mask
@@ -32,9 +34,9 @@ object PicxelColors {
 
 private val PicxelScheme = darkColorScheme(
     primary = PicxelColors.Accent,
-    onPrimary = Color.White,
+    onPrimary = Color(0xFF0B1220),
     secondary = PicxelColors.AccentSoft,
-    onSecondary = Color.Black,
+    onSecondary = Color(0xFF0B1220),
     background = PicxelColors.Background,
     onBackground = PicxelColors.TextPrimary,
     surface = PicxelColors.Panel,

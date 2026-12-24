@@ -1,6 +1,7 @@
 package com.arwalabs.picxel
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -33,11 +34,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.EmojiEmotions
-import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.LayersClear
 import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Undo
@@ -268,6 +265,19 @@ fun EditorCanvas(
                     state.scale = (state.scale * zoom).coerceIn(1f, 8f)
                     state.offsetX += pan.x
                     state.offsetY += pan.y
+                    // Clamp pan: at most 50% of the image width/height may
+                    // pass the viewport edge, so at least half of the photo
+                    // always stays visible and reachable on screen.
+                    val b = currentBitmap
+                    if (b != null && canvasW > 0 && canvasH > 0) {
+                        val s = min(canvasW.toFloat() / b.width, canvasH.toFloat() / b.height) * state.scale
+                        val dw = b.width * s
+                        val dh = b.height * s
+                        val maxX = (dw * 0.5f).coerceAtLeast(0f)
+                        val maxY = (dh * 0.5f).coerceAtLeast(0f)
+                        state.offsetX = state.offsetX.coerceIn(-maxX, maxX)
+                        state.offsetY = state.offsetY.coerceIn(-maxY, maxY)
+                    }
                 }
             }
         }
@@ -432,13 +442,14 @@ class ToolBridge {
 // top-bar buttons and the floating icon+label bottom bar.
 // ---------------------------------------------------------------------------
 
-// Matte dark chrome tokens matching Picsart Pro (#0D0D0F / #18181B / #27272A)
-val GlassSurfaceColor = Color(0xFF1E1E22)      // raised pill surface
-val GlassSurfaceColorDeep = Color(0xF518181B)  // floating sheet surface
-val SheetColor = Color(0xFF18181B)             // matte tool sheet
-val GlassBorderColor = Color(0xFF27272A)       // hairline border
-val GlassActiveTint = Color(0x28E11D8F)        // subtle magenta wash
-val GlassActiveBorder = Color(0x99E11D8F)      // crisp accent border
+// Matte dark chrome tokens matching Picsart Pro (#121212 / #1C1C1E / #2C2C30)
+// with the Ice Blue accent reserved for the active element only.
+val GlassSurfaceColor = Color(0xFF242424)      // raised pill surface
+val GlassSurfaceColorDeep = Color(0xF51C1C1E)  // floating sheet surface
+val SheetColor = Color(0xFF1C1C1E)             // matte tool sheet
+val GlassBorderColor = Color(0xFF2C2C30)       // hairline border
+val GlassActiveTint = Color(0x2438BDF8)        // subtle ice-blue wash
+val GlassActiveBorder = Color(0x9938BDF8)      // crisp accent border
 
 /** 48dp-target clean icon button used across the editor and studio top bars. */
 @Composable
@@ -468,14 +479,11 @@ private data class EditorTabDef(val id: String, val label: String, val icon: Ima
 private val EDITOR_TABS = listOf(
     EditorTabDef("tools", "Tools", PicxelIcons.Tools),
     EditorTabDef("effects", "Effects", PicxelIcons.Fx),
-    EditorTabDef("retouch", "Retouch", PicxelIcons.Retouch),
     EditorTabDef("removebg", "Remove BG", PicxelIcons.RemoveBg),
-    EditorTabDef("sticker", "Sticker", PicxelIcons.Sticker),
-    EditorTabDef("cutout", "Cutout", PicxelIcons.Cutout),
     EditorTabDef("text", "Text", PicxelIcons.Text),
 )
 
-/** Clean Picsart Pro bottom-bar item: thin 22dp vector icon, 10sp label, subtle magenta active dot. */
+/** Clean Picsart Pro bottom-bar item: 22dp vector icon, 10sp label, ice-blue active state. */
 @Composable
 private fun EditorBottomTab(
     tab: EditorTabDef,
@@ -484,7 +492,7 @@ private fun EditorBottomTab(
     onClick: () -> Unit,
 ) {
     val iconTint by animateColorAsState(
-        targetValue = if (selected) PicxelColors.TextPrimary else PicxelColors.TextSecondary,
+        targetValue = if (selected) PicxelColors.Accent else PicxelColors.TextSecondary,
         label = "tabIcon",
     )
     Box(
@@ -497,16 +505,16 @@ private fun EditorBottomTab(
         if (selected) {
             Box(
                 Modifier
-                    .size(width = 48.dp, height = 50.dp)
+                    .size(width = 56.dp, height = 50.dp)
                     .background(PicxelColors.PanelRaised, RoundedCornerShape(10.dp))
                     .align(Alignment.Center),
             )
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 7.dp, end = 6.dp)
+                    .padding(top = 7.dp, end = 8.dp)
                     .size(7.dp)
-                    .background(PicxelColors.AccentSoft, CircleShape),
+                    .background(PicxelColors.Accent, CircleShape),
             )
         }
         Column(
@@ -559,6 +567,32 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
     val showTextStudio = remember { mutableStateOf(false) }
     val exportBusy = remember { mutableStateOf(false) }
     val savedMsg = remember { mutableStateOf("") }
+    val showDiscardDialog = remember { mutableStateOf(false) }
+
+    // --------------------------- accidental-exit protection (UP11)
+    // `x` button and Android Back never close the editor while unsaved edits
+    // exist; they raise the Discard / Save / Cancel dialog instead.
+    fun requestExit() {
+        if (vm.hasUnsavedEdits() && !exportBusy.value) {
+            showDiscardDialog.value = true
+        } else {
+            vm.close()
+            onBack()
+        }
+    }
+    BackHandler { requestExit() }
+
+    fun saveAndClose() {
+        showDiscardDialog.value = false
+        exportBusy.value = true
+        scope.launch {
+            val u = vm.export(AppContext.get(), "jpeg")
+            exportBusy.value = false
+            vm.statusText.value = if (u != null) "Saved to Pictures/Picxel" else "Save failed"
+            vm.close()
+            onBack()
+        }
+    }
 
     // clear gestures whenever the tab or tool changes
     LaunchedEffect(currentTab.value, activeTool.value) { bridge.clear() }
@@ -577,7 +611,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                 GlassIconButton(
                     icon = PicxelIcons.Close,
                     contentDescription = "Close",
-                    onClick = onBack,
+                    onClick = { requestExit() },
                 )
                 Spacer(Modifier.weight(1f))
                 GlassIconButton(
@@ -618,7 +652,9 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                 EditorCanvas(
                     bitmap = vm.preview.value,
                     state = canvasState,
-                    checkerboard = vm.proxy.value?.let { !it.isRecycled && it.hasAlpha() } == true,
+                    // plain matte dark gray canvas; the checkerboard is only
+                    // shown inside Remove BG for transparent cutouts
+                    checkerboard = false,
                     onTap = bridge.onTap.value,
                     onDragStart = bridge.onDragStart.value,
                     onDrag = bridge.onDrag.value,
@@ -632,7 +668,37 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                 )
                 if (vm.busy.value) {
                     Box(Modifier.fillMaxSize().zIndex(4f), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = PicxelColors.Accent)
+                        if (vm.aiRunning.value) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(color = PicxelColors.Accent)
+                                if (vm.aiStatus.value.isNotEmpty()) {
+                                    Text(
+                                        vm.aiStatus.value,
+                                        color = PicxelColors.TextPrimary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                Surface(
+                                    onClick = { vm.cancelAi() },
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = PicxelColors.PanelRaised,
+                                    border = BorderStroke(1.dp, PicxelColors.Divider),
+                                ) {
+                                    Text(
+                                        "Cancel",
+                                        color = PicxelColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            CircularProgressIndicator(color = PicxelColors.Accent)
+                        }
                     }
                 }
                 if (vm.statusText.value.isNotEmpty()) {
@@ -732,10 +798,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                     when (currentTab.value) {
                         "tools" -> if (activeTool.value != null) ToolsPanel(vm, activeTool, bridge)
                         "effects" -> EffectsPanel(vm)
-                        "retouch" -> RetouchPanel(vm, bridge)
                         "removebg" -> QuickRemoveBgPanel(vm)
-                        "sticker" -> StickerPanel(vm)
-                        "cutout" -> CutoutPanel(vm, bridge)
                         "text" -> {
                             Surface(
                                 shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
@@ -758,7 +821,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                 }
             }
 
-            // ---------------------------------- clean 7-item Picsart bottom bar
+            // ---------------------------------- clean 4-item Picsart bottom bar
             Surface(
                 color = PicxelColors.Background,
                 border = BorderStroke(0.5.dp, PicxelColors.Divider),
@@ -849,35 +912,29 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                 }
                 Spacer(Modifier.height(4.dp))
                 val actions = listOf(
-                    Triple("AI Enhance", "Denoise, sharpen & upscale x2 offline", PicxelIcons.AiEnhance) to {
+                    Triple("AI Enhance", "Online Real-ESRGAN x2/x4 with instant fallback", PicxelIcons.AiEnhance) to {
                         showAiSheet.value = false
                         showToolsPopover.value = false
                         currentTab.value = "tools"
                         activeTool.value = "ai_enhance"
                     },
-                    Triple("Remove BG", "Instant offline subject cutout (U2-Netp)", PicxelIcons.RemoveBg) to {
+                    Triple("Remove BG", "High-accuracy online matting (RMBG-2.0)", PicxelIcons.RemoveBg) to {
                         showAiSheet.value = false
                         showToolsPopover.value = false
                         currentTab.value = "removebg"
                         activeTool.value = null
                     },
-                    Triple("AI Object Remove", "Brush over distractions to erase seamlessly", PicxelIcons.AiReplace) to {
+                    Triple("AI Object Remove", "Brush over distractions — instant Telea erase", PicxelIcons.AiReplace) to {
                         showAiSheet.value = false
                         showToolsPopover.value = false
                         currentTab.value = "tools"
                         activeTool.value = "ai_replace"
                     },
-                    Triple("AI Expand", "Extend image borders with smart fill", PicxelIcons.AiExpand) to {
+                    Triple("AI Expand", "Extend image borders with smart edge fill", PicxelIcons.AiExpand) to {
                         showAiSheet.value = false
                         showToolsPopover.value = false
                         currentTab.value = "tools"
                         activeTool.value = "ai_expand"
-                    },
-                    Triple("Auto Retouch", "Smooth skin & polish portrait tones", PicxelIcons.Retouch) to {
-                        showAiSheet.value = false
-                        showToolsPopover.value = false
-                        currentTab.value = "retouch"
-                        activeTool.value = null
                     },
                 )
                 actions.forEach { (meta, onTap) ->
@@ -961,219 +1018,75 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
             },
         )
     }
+
+    // --------------------------- Discard changes? (accidental-exit guard)
+    if (showDiscardDialog.value) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog.value = false },
+            title = { Text("Discard changes?", color = PicxelColors.TextPrimary) },
+            text = {
+                Text(
+                    "Your edits to this photo haven't been saved yet.",
+                    color = PicxelColors.TextSecondary,
+                    fontSize = 13.sp,
+                )
+            },
+            containerColor = PicxelColors.Panel,
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscardDialog.value = false
+                    vm.close()
+                    onBack()
+                }) { Text("Discard", color = PicxelColors.Danger, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { showDiscardDialog.value = false }) {
+                        Text("Cancel", color = PicxelColors.TextSecondary)
+                    }
+                    TextButton(onClick = { saveAndClose() }, enabled = !exportBusy.value) {
+                        Text("Save", color = PicxelColors.Accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Tab panels
 // ---------------------------------------------------------------------------
 
-/** Retouch: spot heal + dodge (tap tools), guided skin smoothing. */
-@Composable
-fun RetouchPanel(vm: EditorViewModel, bridge: ToolBridge) {
-    val radius = remember { mutableFloatStateOf(0.035f) }
-    val smooth = remember { mutableFloatStateOf(0.6f) }
-    val mode = remember { mutableStateOf("heal") }
-
-    LaunchedEffect(mode.value) {
-        if (mode.value == "smooth") {
-            bridge.onTap.value = null
-            bridge.onDragStart.value = null
-            bridge.onDrag.value = null
-        } else {
-            bridge.onTap.value = { nx, ny ->
-                if (mode.value == "heal") {
-                    vm.commit(EditOp.SpotHeal(nx, ny, radius.value))
-                } else {
-                    vm.commit(EditOp.Dodge(nx, ny, radius.value * 2f, 0.75f))
-                }
-            }
-        }
-    }
-
-    Column(Modifier.padding(12.dp)) {
-        ChipRow(
-            options = listOf("heal", "smooth", "brighten"),
-            selected = mode.value,
-            onSelect = { mode.value = it },
-            label = { mapOf("heal" to "Spot Heal", "smooth" to "Smooth Skin", "brighten" to "Brighten")[it] ?: it },
-        )
-        Spacer(Modifier.height(8.dp))
-        if (mode.value == "smooth") {
-            SliderRow("Strength", smooth.value, 0.1f..1f) { smooth.value = it }
-            ActionButton("Apply smoothing") { vm.commit(EditOp.Smooth(smooth.value)) }
-        } else {
-            SliderRow("Brush radius", radius.value, 0.01f..0.15f) { radius.value = it }
-            Text(
-                if (mode.value == "heal") "Tap blemishes — each tap heals instantly (Telea inpainting)."
-                else "Tap areas to brighten them.",
-                color = PicxelColors.TextSecondary,
-                fontSize = 11.sp,
-            )
-        }
-    }
-}
-
-/** In-editor quick background removal (full studio lives in the gallery flow). */
+/**
+ * In-editor quick background removal: one tap calls the high-accuracy online
+ * matting service (BRIA RMBG-2.0 class) with live status text and a working
+ * Cancel button. The cutout keeps transparency (export as PNG); the full
+ * background-replacement studio lives in the gallery Remove BG flow.
+ */
 @Composable
 fun QuickRemoveBgPanel(vm: EditorViewModel) {
-    val model = remember { mutableStateOf("bg_fast") }
-    val manager = remember { AiModelManager(AppContext.get()) }
-    val scope = rememberCoroutineScope()
-    val download = remember { ModelDownloadController() }
-
-    Surface(
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        color = PicxelColors.Panel,
-        border = BorderStroke(1.dp, PicxelColors.Divider),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(12.dp)) {
-            ChipRow(
-                options = listOf("bg_fast", "bg_ultra"),
-                selected = model.value,
-                onSelect = { model.value = it },
-                label = { AiModels.byId(it).displayName },
-            )
-            Text(
-                AiModels.byId(model.value).description,
-                color = PicxelColors.TextSecondary,
-                fontSize = 11.sp,
-            )
-            Spacer(Modifier.height(8.dp))
-            val current = AiModels.byId(model.value)
-            val ready = manager.isDownloaded(current)
-            ActionButton(
-                if (ready) "Remove background" else "Fetch model & remove background",
-                enabled = !vm.busy.value,
-            ) {
-                if (manager.isDownloaded(current)) {
-                    vm.commit(EditOp.AiRemoveBg(model.value))
-                } else {
-                    download.start(current, scope, manager) {
-                        vm.commit(EditOp.AiRemoveBg(model.value))
-                    }
-                }
-            }
-        }
-    }
-    ModelDownloadSheet(download)
-}
-
-/** Sticker tray: resource name paired with its drawable for visual previews. */
-private val STICKER_DEFS = listOf(
-    "sticker_heart" to R.drawable.sticker_heart,
-    "sticker_star" to R.drawable.sticker_star,
-    "sticker_sparkle" to R.drawable.sticker_sparkle,
-    "sticker_crown" to R.drawable.sticker_crown,
-    "sticker_arrow" to R.drawable.sticker_arrow,
-    "sticker_bubble" to R.drawable.sticker_bubble,
-    "sticker_glasses" to R.drawable.sticker_glasses,
-    "sticker_mustache" to R.drawable.sticker_mustache,
-    "sticker_lightning" to R.drawable.sticker_lightning,
-    "sticker_flower" to R.drawable.sticker_flower,
-)
-
-@Composable
-fun StickerPanel(vm: EditorViewModel) {
     Column(Modifier.padding(12.dp)) {
         Text(
-            "Tap a sticker to add it; drag it on the canvas with the Text tab handles.",
+            "Removes the background with the high-accuracy online matting model (BRIA RMBG-2.0 class). " +
+                "The cutout keeps transparency — export as PNG to keep it.",
             color = PicxelColors.TextSecondary,
             fontSize = 11.sp,
         )
         Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            STICKER_DEFS.forEach { (name, res) ->
-                Surface(
-                    onClick = {
-                        vm.addOverlay(
-                            OverlayItem(
-                                id = EditorViewModel.newOverlayId(),
-                                kind = "sticker",
-                                payload = JSONObject().put("res", name).put("size", 0.22).toString(),
-                            )
-                        )
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    color = GlassSurfaceColor,
-                    border = BorderStroke(1.dp, GlassBorderColor),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier.size(62.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Image(
-                            painter = painterResource(res),
-                            contentDescription = name.removePrefix("sticker_"),
-                            modifier = Modifier.size(32.dp),
-                        )
-                    }
-                }
+        if (vm.aiRunning.value) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = PicxelColors.Accent)
+                Text(
+                    vm.aiStatus.value.ifEmpty { "Working…" },
+                    color = PicxelColors.TextSecondary,
+                    fontSize = 11.sp,
+                )
+                Spacer(Modifier.weight(1f))
+                ActionButton("Cancel", enabled = true) { vm.cancelAi() }
             }
-        }
-        if (vm.overlays.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text("Overlays on canvas: ${vm.overlays.size}", fontSize = 11.sp, color = PicxelColors.TextSecondary)
-        }
-    }
-}
-
-@Composable
-fun CutoutPanel(vm: EditorViewModel, bridge: ToolBridge) {
-    // manual lasso cutout: drag to draw the polygon, close it by Apply
-    val lasso = remember { mutableStateOf(listOf<List<Float>>()) }
-    val manager = remember { AiModelManager(AppContext.get()) }
-    val scope = rememberCoroutineScope()
-    val download = remember { ModelDownloadController() }
-
-    LaunchedEffect(Unit) {
-        bridge.onDragStart.value = { nx, ny ->
-            lasso.value = listOf(listOf(nx, ny))
-        }
-        bridge.onDrag.value = { nx, ny ->
-            val pts = lasso.value
-            if (pts.isEmpty() || (kotlin.math.abs(pts.last()[0] - nx) + kotlin.math.abs(pts.last()[1] - ny)) > 0.015f) {
-                lasso.value = pts + listOf(listOf(nx, ny))
-            }
-        }
-        bridge.onDragEnd.value = null
-        bridge.overlay.value = { toScreen, _ ->
-            val pts = lasso.value
-            if (pts.size >= 2) {
-                val path = androidx.compose.ui.graphics.Path()
-                val first = toScreen(pts[0][0], pts[0][1])
-                path.moveTo(first.x, first.y)
-                for (i in 1 until pts.size) {
-                    val p = toScreen(pts[i][0], pts[i][1])
-                    path.lineTo(p.x, p.y)
-                }
-                drawPath(path, PicxelColors.Accent, style = Stroke(width = 3f))
-            }
-        }
-    }
-
-    Column(Modifier.padding(12.dp)) {
-        Text(
-            "Auto cutout isolates the subject with the segmentation model. Manual lasso: draw around the subject with your finger, then Apply.",
-            color = PicxelColors.TextSecondary,
-            fontSize = 11.sp,
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionButton("Auto cutout (AI)") {
-                if (manager.isDownloaded(AiModels.BG_FAST)) {
-                    vm.commit(EditOp.AiRemoveBg("bg_fast"))
-                } else {
-                    download.start(AiModels.BG_FAST, scope, manager) {
-                        vm.commit(EditOp.AiRemoveBg("bg_fast"))
-                    }
-                }
-            }
-            ActionButton("Apply lasso cutout", enabled = lasso.value.size >= 3) {
-                vm.commit(EditOp.FreeCrop(lasso.value))
-                lasso.value = emptyList()
+        } else {
+            ActionButton("Remove background", enabled = !vm.busy.value) {
+                vm.commitAi(EditOp.AiRemoveBg("online")) { status -> vm.aiStatus.value = status }
             }
         }
         if (vm.proxy.value?.let { !it.isRecycled && it.hasAlpha() } == true) {
@@ -1185,5 +1098,4 @@ fun CutoutPanel(vm: EditorViewModel, bridge: ToolBridge) {
             )
         }
     }
-    ModelDownloadSheet(download)
 }

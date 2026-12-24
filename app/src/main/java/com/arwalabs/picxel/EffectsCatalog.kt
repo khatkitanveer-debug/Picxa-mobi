@@ -112,13 +112,12 @@ data class EffectPreset(
 
 val EFFECT_CATEGORIES = listOf(
     "Favorites",
-    "Trending",
+    "SIMPLE",
     "FX",
-    "Vintage / Film",
-    "Light & Bokeh",
-    "Blur & Motion",
-    "Colors & Duotone",
     "B&W",
+    "BLUR",
+    "COLORS",
+    "Trending",
 )
 
 /** 68 handcrafted built-in studio presets spanning every Picsart category. */
@@ -152,48 +151,48 @@ val BUILTIN_EFFECT_PRESETS: List<EffectPreset> = listOf(
     EffectPreset("fx_dark_matte", "Dark Matte", "FX", exposure = -12f, contrast = 18f, saturation = -18f, fade = 30f, vignette = 42f),
 
     // ---- Vintage / Film (10) ----
-    EffectPreset("vn_film_2", "Film 200", "Vintage / Film", baseEffect = "film2", exposure = 6f, contrast = 12f, saturation = -8f, warmth = 18f, fade = 22f, grain = 26f),
-    EffectPreset("vn_sepia", "Sepia", "Vintage / Film", baseEffect = "sepia", contrast = 12f, saturation = -70f, warmth = 44f, fade = 18f, vignette = 26f, tintColor = "#92400E", tintAlpha = 0.24f),
-    EffectPreset("vn_vintage_fade", "Faded 90s", "Vintage / Film", exposure = 8f, contrast = -6f, saturation = -18f, warmth = 14f, fade = 36f, grain = 22f, vignette = 18f),
-    EffectPreset("vn_agfa", "Agfa Warm", "Vintage / Film", exposure = 6f, contrast = 16f, saturation = 8f, warmth = 30f, tint = 6f, fade = 18f, grain = 22f, tintColor = "#D97706", tintAlpha = 0.12f),
-    EffectPreset("vn_kodachrome", "Kodachrome", "Vintage / Film", contrast = 24f, saturation = 18f, warmth = 22f, fade = 12f, vignette = 22f, grain = 24f, tintColor = "#B45309", tintAlpha = 0.10f),
-    EffectPreset("vn_instant", "Instant Cam", "Vintage / Film", exposure = 10f, contrast = 8f, saturation = -12f, warmth = 16f, tint = -6f, fade = 28f, vignette = 20f, grain = 20f),
-    EffectPreset("vn_analog_dust", "Analog Grain", "Vintage / Film", contrast = 14f, saturation = -14f, warmth = 12f, fade = 20f, grain = 46f, vignette = 24f),
-    EffectPreset("vn_nostalgia", "Nostalgia", "Vintage / Film", exposure = 4f, contrast = 6f, saturation = -24f, warmth = 26f, fade = 30f, vignette = 32f, grain = 26f, tintColor = "#78350F", tintAlpha = 0.16f),
-    EffectPreset("vn_old_paper", "Antique", "Vintage / Film", exposure = 8f, contrast = -4f, saturation = -56f, warmth = 36f, fade = 34f, vignette = 38f, grain = 34f, tintColor = "#A16207", tintAlpha = 0.18f),
-    EffectPreset("vn_lomo", "Lomo", "Vintage / Film", contrast = 30f, saturation = 24f, warmth = 8f, vignette = 52f, grain = 22f),
+    EffectPreset("vn_film_2", "Film 200", "SIMPLE", baseEffect = "film2", exposure = 6f, contrast = 12f, saturation = -8f, warmth = 18f, fade = 22f, grain = 26f),
+    EffectPreset("vn_sepia", "Sepia", "SIMPLE", baseEffect = "sepia", contrast = 12f, saturation = -70f, warmth = 44f, fade = 18f, vignette = 26f, tintColor = "#92400E", tintAlpha = 0.24f),
+    EffectPreset("vn_vintage_fade", "Faded 90s", "SIMPLE", exposure = 8f, contrast = -6f, saturation = -18f, warmth = 14f, fade = 36f, grain = 22f, vignette = 18f),
+    EffectPreset("vn_agfa", "Agfa Warm", "SIMPLE", exposure = 6f, contrast = 16f, saturation = 8f, warmth = 30f, tint = 6f, fade = 18f, grain = 22f, tintColor = "#D97706", tintAlpha = 0.12f),
+    EffectPreset("vn_kodachrome", "Kodachrome", "SIMPLE", contrast = 24f, saturation = 18f, warmth = 22f, fade = 12f, vignette = 22f, grain = 24f, tintColor = "#B45309", tintAlpha = 0.10f),
+    EffectPreset("vn_instant", "Instant Cam", "SIMPLE", exposure = 10f, contrast = 8f, saturation = -12f, warmth = 16f, tint = -6f, fade = 28f, vignette = 20f, grain = 20f),
+    EffectPreset("vn_analog_dust", "Analog Grain", "SIMPLE", contrast = 14f, saturation = -14f, warmth = 12f, fade = 20f, grain = 46f, vignette = 24f),
+    EffectPreset("vn_nostalgia", "Nostalgia", "SIMPLE", exposure = 4f, contrast = 6f, saturation = -24f, warmth = 26f, fade = 30f, vignette = 32f, grain = 26f, tintColor = "#78350F", tintAlpha = 0.16f),
+    EffectPreset("vn_old_paper", "Antique", "SIMPLE", exposure = 8f, contrast = -4f, saturation = -56f, warmth = 36f, fade = 34f, vignette = 38f, grain = 34f, tintColor = "#A16207", tintAlpha = 0.18f),
+    EffectPreset("vn_lomo", "Lomo", "SIMPLE", contrast = 30f, saturation = 24f, warmth = 8f, vignette = 52f, grain = 22f),
 
     // ---- Light & Bokeh (8) ----
-    EffectPreset("lt_sunbeam", "Sunbeam", "Light & Bokeh", exposure = 16f, brightness = 8f, contrast = 10f, warmth = 36f, fade = 14f, glow = 36f, tintColor = "#FBBF24", tintAlpha = 0.16f),
-    EffectPreset("lt_pearl_glow", "Pearl Glow", "Light & Bokeh", exposure = 14f, brightness = 8f, contrast = 4f, saturation = -6f, glow = 42f, fade = 14f, tintColor = "#FDF2F8", tintAlpha = 0.14f),
-    EffectPreset("lt_peach_leak", "Peach Leak", "Light & Bokeh", exposure = 10f, contrast = 12f, saturation = 16f, warmth = 30f, tint = 16f, glow = 34f, tintColor = "#FB7185", tintAlpha = 0.16f),
-    EffectPreset("lt_neon_bloom", "Neon Bloom", "Light & Bokeh", contrast = 22f, saturation = 30f, warmth = -14f, tint = 28f, glow = 44f, tintColor = "#E879F9", tintAlpha = 0.14f),
-    EffectPreset("lt_halo_white", "White Halo", "Light & Bokeh", exposure = 18f, contrast = 6f, saturation = -8f, fade = 18f, glow = 46f),
-    EffectPreset("lt_sunset_leak", "Warm Leak", "Light & Bokeh", exposure = 10f, contrast = 14f, saturation = 20f, warmth = 44f, fade = 14f, glow = 30f, tintColor = "#F97316", tintAlpha = 0.18f),
-    EffectPreset("lt_blue_hour", "Blue Hour", "Light & Bokeh", exposure = -4f, contrast = 16f, saturation = 12f, warmth = -34f, glow = 26f, tintColor = "#38BDF8", tintAlpha = 0.16f),
-    EffectPreset("lt_champagne", "Champagne", "Light & Bokeh", exposure = 12f, contrast = 8f, saturation = -4f, warmth = 24f, fade = 18f, glow = 30f, tintColor = "#FDE68A", tintAlpha = 0.12f),
+    EffectPreset("lt_sunbeam", "Sunbeam", "SIMPLE", exposure = 16f, brightness = 8f, contrast = 10f, warmth = 36f, fade = 14f, glow = 36f, tintColor = "#FBBF24", tintAlpha = 0.16f),
+    EffectPreset("lt_pearl_glow", "Pearl Glow", "SIMPLE", exposure = 14f, brightness = 8f, contrast = 4f, saturation = -6f, glow = 42f, fade = 14f, tintColor = "#FDF2F8", tintAlpha = 0.14f),
+    EffectPreset("lt_peach_leak", "Peach Leak", "SIMPLE", exposure = 10f, contrast = 12f, saturation = 16f, warmth = 30f, tint = 16f, glow = 34f, tintColor = "#FB7185", tintAlpha = 0.16f),
+    EffectPreset("lt_neon_bloom", "Neon Bloom", "SIMPLE", contrast = 22f, saturation = 30f, warmth = -14f, tint = 28f, glow = 44f, tintColor = "#E879F9", tintAlpha = 0.14f),
+    EffectPreset("lt_halo_white", "White Halo", "SIMPLE", exposure = 18f, contrast = 6f, saturation = -8f, fade = 18f, glow = 46f),
+    EffectPreset("lt_sunset_leak", "Warm Leak", "SIMPLE", exposure = 10f, contrast = 14f, saturation = 20f, warmth = 44f, fade = 14f, glow = 30f, tintColor = "#F97316", tintAlpha = 0.18f),
+    EffectPreset("lt_blue_hour", "Blue Hour", "SIMPLE", exposure = -4f, contrast = 16f, saturation = 12f, warmth = -34f, glow = 26f, tintColor = "#38BDF8", tintAlpha = 0.16f),
+    EffectPreset("lt_champagne", "Champagne", "SIMPLE", exposure = 12f, contrast = 8f, saturation = -4f, warmth = 24f, fade = 18f, glow = 30f, tintColor = "#FDE68A", tintAlpha = 0.12f),
 
     // ---- Blur & Motion (8) ----
-    EffectPreset("bl_soft_focus", "Soft Focus", "Blur & Motion", baseEffect = "soft_focus", exposure = 6f, contrast = -6f, glow = 26f, blur = 18f),
-    EffectPreset("bl_gaussian", "Gaussian", "Blur & Motion", baseEffect = "blur_gaussian", blur = 44f),
-    EffectPreset("bl_dream_mist", "Dream Mist", "Blur & Motion", exposure = 10f, contrast = -8f, fade = 22f, glow = 34f, blur = 26f),
-    EffectPreset("bl_motion", "Motion", "Blur & Motion", baseEffect = "blur_motion", blur = 32f, contrast = 8f),
-    EffectPreset("bl_radial", "Radial", "Blur & Motion", baseEffect = "blur_radial", blur = 28f, vignette = 18f),
-    EffectPreset("bl_portrait_haze", "Portrait Haze", "Blur & Motion", exposure = 8f, contrast = -4f, warmth = 12f, fade = 18f, glow = 28f, blur = 16f),
-    EffectPreset("bl_frosted", "Frosted Glass", "Blur & Motion", exposure = 8f, contrast = -12f, saturation = -20f, fade = 26f, blur = 52f, tintColor = "#E2E8F0", tintAlpha = 0.12f),
-    EffectPreset("bl_bokeh_blur", "Deep Bokeh", "Blur & Motion", blur = 36f, glow = 30f, saturation = 10f),
+    EffectPreset("bl_soft_focus", "Soft Focus", "BLUR", baseEffect = "soft_focus", exposure = 6f, contrast = -6f, glow = 26f, blur = 18f),
+    EffectPreset("bl_gaussian", "Gaussian", "BLUR", baseEffect = "blur_gaussian", blur = 44f),
+    EffectPreset("bl_dream_mist", "Dream Mist", "BLUR", exposure = 10f, contrast = -8f, fade = 22f, glow = 34f, blur = 26f),
+    EffectPreset("bl_motion", "Motion", "BLUR", baseEffect = "blur_motion", blur = 32f, contrast = 8f),
+    EffectPreset("bl_radial", "Radial", "BLUR", baseEffect = "blur_radial", blur = 28f, vignette = 18f),
+    EffectPreset("bl_portrait_haze", "Portrait Haze", "BLUR", exposure = 8f, contrast = -4f, warmth = 12f, fade = 18f, glow = 28f, blur = 16f),
+    EffectPreset("bl_frosted", "Frosted Glass", "BLUR", exposure = 8f, contrast = -12f, saturation = -20f, fade = 26f, blur = 52f, tintColor = "#E2E8F0", tintAlpha = 0.12f),
+    EffectPreset("bl_bokeh_blur", "Deep Bokeh", "BLUR", blur = 36f, glow = 30f, saturation = 10f),
 
     // ---- Colors & Duotone (10) ----
-    EffectPreset("cl_vibrance", "Vibrance", "Colors & Duotone", baseEffect = "vibrance", contrast = 12f, saturation = 34f),
-    EffectPreset("cl_warmify", "Warmify", "Colors & Duotone", baseEffect = "warmify", warmth = 38f, saturation = 14f, contrast = 8f),
-    EffectPreset("cl_arctic", "Arctic Blue", "Colors & Duotone", exposure = 6f, contrast = 16f, saturation = -8f, warmth = -38f, tintColor = "#38BDF8", tintAlpha = 0.18f),
-    EffectPreset("cl_lavender", "Lavender", "Colors & Duotone", exposure = 6f, contrast = 8f, saturation = 6f, warmth = -12f, tint = 34f, fade = 16f, tintColor = "#A78BFA", tintAlpha = 0.20f),
-    EffectPreset("cl_emerald", "Emerald", "Colors & Duotone", contrast = 18f, saturation = 12f, warmth = -20f, tint = -34f, vignette = 20f, tintColor = "#059669", tintAlpha = 0.18f),
-    EffectPreset("cl_coral_pop", "Coral Pop", "Colors & Duotone", exposure = 6f, contrast = 16f, saturation = 28f, warmth = 28f, tint = 14f, tintColor = "#FB7185", tintAlpha = 0.15f),
-    EffectPreset("cl_magenta_duo", "Magenta Duo", "Colors & Duotone", contrast = 26f, saturation = 26f, warmth = -10f, tint = 42f, tintColor = "#E11D8F", tintAlpha = 0.24f),
-    EffectPreset("cl_sunset_duo", "Sunset Duo", "Colors & Duotone", contrast = 22f, saturation = 24f, warmth = 36f, tint = 20f, tintColor = "#F43F5E", tintAlpha = 0.18f),
-    EffectPreset("cl_indigo_mist", "Indigo Mist", "Colors & Duotone", exposure = -4f, contrast = 20f, saturation = -10f, warmth = -34f, tint = 24f, fade = 18f, tintColor = "#4338CA", tintAlpha = 0.22f),
-    EffectPreset("cl_honey", "Honey Gold", "Colors & Duotone", exposure = 8f, contrast = 14f, saturation = 18f, warmth = 44f, tintColor = "#EAB308", tintAlpha = 0.15f),
+    EffectPreset("cl_vibrance", "Vibrance", "COLORS", baseEffect = "vibrance", contrast = 12f, saturation = 34f),
+    EffectPreset("cl_warmify", "Warmify", "COLORS", baseEffect = "warmify", warmth = 38f, saturation = 14f, contrast = 8f),
+    EffectPreset("cl_arctic", "Arctic Blue", "COLORS", exposure = 6f, contrast = 16f, saturation = -8f, warmth = -38f, tintColor = "#38BDF8", tintAlpha = 0.18f),
+    EffectPreset("cl_lavender", "Lavender", "COLORS", exposure = 6f, contrast = 8f, saturation = 6f, warmth = -12f, tint = 34f, fade = 16f, tintColor = "#A78BFA", tintAlpha = 0.20f),
+    EffectPreset("cl_emerald", "Emerald", "COLORS", contrast = 18f, saturation = 12f, warmth = -20f, tint = -34f, vignette = 20f, tintColor = "#059669", tintAlpha = 0.18f),
+    EffectPreset("cl_coral_pop", "Coral Pop", "COLORS", exposure = 6f, contrast = 16f, saturation = 28f, warmth = 28f, tint = 14f, tintColor = "#FB7185", tintAlpha = 0.15f),
+    EffectPreset("cl_magenta_duo", "Magenta Duo", "COLORS", contrast = 26f, saturation = 26f, warmth = -10f, tint = 42f, tintColor = "#E11D8F", tintAlpha = 0.24f),
+    EffectPreset("cl_sunset_duo", "Sunset Duo", "COLORS", contrast = 22f, saturation = 24f, warmth = 36f, tint = 20f, tintColor = "#F43F5E", tintAlpha = 0.18f),
+    EffectPreset("cl_indigo_mist", "Indigo Mist", "COLORS", exposure = -4f, contrast = 20f, saturation = -10f, warmth = -34f, tint = 24f, fade = 18f, tintColor = "#4338CA", tintAlpha = 0.22f),
+    EffectPreset("cl_honey", "Honey Gold", "COLORS", exposure = 8f, contrast = 14f, saturation = 18f, warmth = 44f, tintColor = "#EAB308", tintAlpha = 0.15f),
 
     // ---- B&W (8) ----
     EffectPreset("bw_mono", "Mono", "B&W", baseEffect = "bw", contrast = 14f, saturation = -100f),
@@ -287,9 +286,17 @@ class EffectsRepository(private val context: Context) {
     private fun parseCatalogJson(text: String): List<EffectPreset> {
         val root = JSONObject(text)
         val arr = root.optJSONArray("effects") ?: return emptyList()
+        // legacy remote categories are normalized to the compact Picsart set
+        val remap = mapOf(
+            "Vintage / Film" to "SIMPLE",
+            "Light & Bokeh" to "SIMPLE",
+            "Blur & Motion" to "BLUR",
+            "Colors & Duotone" to "COLORS",
+        )
         return buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
+                obj.optString("category").takeIf { it in remap }?.let { obj.put("category", remap[it]) }
                 EffectPreset.fromJson(obj, isRemoteDefault = true)?.let { add(it) }
             }
         }

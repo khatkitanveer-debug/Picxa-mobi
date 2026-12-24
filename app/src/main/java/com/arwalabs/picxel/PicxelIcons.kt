@@ -468,6 +468,118 @@ object PicxelIcons {
         }.build()
     }
 
+    // -------------------------------------------------- Adjust icon strip
+
+    val AdjustBrightness: ImageVector by lazy {
+        strokeIcon("AdjustBrightness") {
+            // sun: core circle + 8 rays
+            arcTo(3.6f, 3.6f, 0f, true, false, 12f, 8.4f)
+            arcTo(3.6f, 3.6f, 0f, true, false, 12f, 15.6f)
+            arcTo(3.6f, 3.6f, 0f, true, false, 15.6f, 12f)
+            arcTo(3.6f, 3.6f, 0f, true, false, 8.4f, 12f)
+            moveTo(12f, 3f); lineTo(12f, 5f)
+            moveTo(12f, 19f); lineTo(12f, 21f)
+            moveTo(3f, 12f); lineTo(5f, 12f)
+            moveTo(19f, 12f); lineTo(21f, 12f)
+            moveTo(5.6f, 5.6f); lineTo(7f, 7f)
+            moveTo(17f, 17f); lineTo(18.4f, 18.4f)
+            moveTo(18.4f, 5.6f); lineTo(17f, 7f)
+            moveTo(7f, 17f); lineTo(5.6f, 18.4f)
+        }
+    }
+
+    val AdjustContrast: ImageVector by lazy {
+        strokeIcon("AdjustContrast") {
+            // circle with the right half filled
+            arcTo(8f, 8f, 0f, true, false, 12f, 4f)
+            arcTo(8f, 8f, 0f, true, false, 12f, 20f)
+            close()
+            moveTo(12f, 4f)
+            lineTo(12f, 20f)
+        }
+    }
+
+    val AdjustClarity: ImageVector by lazy {
+        strokeIcon("AdjustClarity") {
+            // triangle prism with a focus dot
+            moveTo(12f, 4f); lineTo(19f, 18f); lineTo(5f, 18f); close()
+            arcTo(1.2f, 1.2f, 0f, true, false, 12f, 10.8f)
+            arcTo(1.2f, 1.2f, 0f, true, false, 12f, 13.2f)
+        }
+    }
+
+    val AdjustSaturation: ImageVector by lazy {
+        strokeIcon("AdjustSaturation") {
+            // droplet
+            moveTo(12f, 3.5f)
+            curveTo(12f, 3.5f, 6f, 10.5f, 6f, 14.2f)
+            arcTo(6f, 6f, 0f, false, false, 18f, 14.2f)
+            curveTo(18f, 10.5f, 12f, 3.5f, 12f, 3.5f)
+            close()
+        }
+    }
+
+    val AdjustHue: ImageVector by lazy {
+        strokeIcon("AdjustHue") {
+            // color wheel: circle + diagonal spokes
+            arcTo(7.5f, 7.5f, 0f, true, false, 12f, 4.5f)
+            arcTo(7.5f, 7.5f, 0f, true, false, 12f, 19.5f)
+            arcTo(7.5f, 7.5f, 0f, true, false, 19.5f, 12f)
+            arcTo(7.5f, 7.5f, 0f, true, false, 4.5f, 12f)
+            moveTo(12f, 4.5f); lineTo(12f, 19.5f)
+            moveTo(4.5f, 12f); lineTo(19.5f, 12f)
+        }
+    }
+
+    val AdjustShadows: ImageVector by lazy {
+        strokeIcon("AdjustShadows") {
+            // square with filled bottom half
+            moveTo(4f, 4f); lineTo(20f, 4f); lineTo(20f, 20f); lineTo(4f, 20f); close()
+            moveTo(4f, 13f); lineTo(20f, 13f); lineTo(20f, 20f); lineTo(4f, 20f); close()
+        }
+    }
+
+    val AdjustHighlights: ImageVector by lazy {
+        strokeIcon("AdjustHighlights") {
+            // square with filled top half
+            moveTo(4f, 4f); lineTo(20f, 4f); lineTo(20f, 20f); lineTo(4f, 20f); close()
+            moveTo(4f, 4f); lineTo(20f, 4f); lineTo(20f, 11f); lineTo(4f, 11f); close()
+        }
+    }
+
+    val AdjustExposure: ImageVector by lazy {
+        strokeIcon("AdjustExposure") {
+            // square split by a diagonal: + above, - below
+            moveTo(4f, 4f); lineTo(20f, 4f); lineTo(20f, 20f); lineTo(4f, 20f); close()
+            moveTo(4f, 20f); lineTo(20f, 4f)
+            moveTo(12f, 7f); lineTo(17f, 7f)
+            moveTo(7f, 17f); lineTo(12f, 17f)
+        }
+    }
+
+    val AdjustTemperature: ImageVector by lazy {
+        strokeIcon("AdjustTemperature") {
+            // thermometer
+            moveTo(10f, 4f)
+            arcTo(2f, 2f, 0f, true, true, 14f, 4f)
+            lineTo(14f, 13f)
+            arcTo(4f, 4f, 0f, true, false, 10f, 13f)
+            close()
+            moveTo(12f, 10f); lineTo(12f, 16.5f)
+        }
+    }
+
+    val AdjustVignette: ImageVector by lazy {
+        strokeIcon("AdjustVignette") {
+            // outer frame + inner dark ring
+            moveTo(3f, 5f); lineTo(21f, 5f); lineTo(21f, 19f); lineTo(3f, 19f); close()
+            arcTo(5f, 5f, 0f, true, false, 12f, 7f)
+            arcTo(5f, 5f, 0f, true, false, 12f, 17f)
+            arcTo(5f, 5f, 0f, true, false, 17f, 12f)
+            arcTo(5f, 5f, 0f, true, false, 7f, 12f)
+        }
+    }
+
     fun forTool(id: String): ImageVector = when (id) {
         "crop" -> Crop
         "freecrop" -> FreeCrop

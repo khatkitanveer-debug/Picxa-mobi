@@ -128,7 +128,7 @@
       "grain": 24,
       "glow": 16,
       "tintColor": "#C084FC",
-      "tintAlpha": 0.10
+      "tintAlpha": 0.1
     },
     {
       "id": "remote_chrome_pulse",
@@ -146,7 +146,7 @@
       "vignette": 20,
       "grain": 8,
       "tintColor": "#60A5FA",
-      "tintAlpha": 0.10
+      "tintAlpha": 0.1
     },
     {
       "id": "remote_midnight_haze",
@@ -164,7 +164,7 @@
       "vignette": 45,
       "glow": 14,
       "tintColor": "#4C1D95",
-      "tintAlpha": 0.20
+      "tintAlpha": 0.2
     },
     {
       "id": "remote_acid_lime",
@@ -186,7 +186,7 @@
     {
       "id": "remote_kodak_portra_400",
       "name": "Portra 400",
-      "category": "Vintage / Film",
+      "category": "SIMPLE",
       "badge": "HOT",
       "baseEffect": "none",
       "exposure": 10,
@@ -199,12 +199,12 @@
       "vignette": 14,
       "grain": 20,
       "tintColor": "#F5D0A9",
-      "tintAlpha": 0.10
+      "tintAlpha": 0.1
     },
     {
       "id": "remote_cinestill_800t",
       "name": "Cine 800T",
-      "category": "Vintage / Film",
+      "category": "SIMPLE",
       "badge": "HOT",
       "baseEffect": "none",
       "exposure": -4,
@@ -223,7 +223,7 @@
     {
       "id": "remote_fuji_superia",
       "name": "Fuji Superia",
-      "category": "Vintage / Film",
+      "category": "SIMPLE",
       "badge": "NEW",
       "baseEffect": "none",
       "exposure": 4,
@@ -241,7 +241,7 @@
     {
       "id": "remote_polaroid_94",
       "name": "Polaroid 94",
-      "category": "Vintage / Film",
+      "category": "SIMPLE",
       "badge": "",
       "baseEffect": "none",
       "exposure": 10,
@@ -259,7 +259,7 @@
     {
       "id": "remote_super8_warm",
       "name": "Super 8",
-      "category": "Vintage / Film",
+      "category": "SIMPLE",
       "badge": "NEW",
       "baseEffect": "none",
       "exposure": 2,
@@ -277,7 +277,7 @@
     {
       "id": "remote_rose_bokeh",
       "name": "Rose Bokeh",
-      "category": "Light & Bokeh",
+      "category": "SIMPLE",
       "badge": "NEW",
       "baseEffect": "none",
       "exposure": 12,
@@ -294,7 +294,7 @@
     {
       "id": "remote_prism_light",
       "name": "Prism Light",
-      "category": "Light & Bokeh",
+      "category": "SIMPLE",
       "badge": "HOT",
       "baseEffect": "none",
       "exposure": 10,
@@ -311,7 +311,7 @@
     {
       "id": "remote_amber_flare",
       "name": "Amber Flare",
-      "category": "Light & Bokeh",
+      "category": "SIMPLE",
       "badge": "",
       "baseEffect": "none",
       "exposure": 14,
@@ -328,7 +328,7 @@
     {
       "id": "remote_dream_veil",
       "name": "Dream Veil",
-      "category": "Blur & Motion",
+      "category": "BLUR",
       "badge": "NEW",
       "baseEffect": "none",
       "exposure": 12,
@@ -346,7 +346,7 @@
     {
       "id": "remote_halo_soft",
       "name": "Halo Soft",
-      "category": "Blur & Motion",
+      "category": "BLUR",
       "badge": "",
       "baseEffect": "none",
       "exposure": 8,
@@ -362,7 +362,7 @@
     {
       "id": "remote_vaporwave",
       "name": "Vaporwave",
-      "category": "Colors & Duotone",
+      "category": "COLORS",
       "badge": "HOT",
       "baseEffect": "none",
       "exposure": 4,
@@ -379,7 +379,7 @@
     {
       "id": "remote_mint_duotone",
       "name": "Mint Duo",
-      "category": "Colors & Duotone",
+      "category": "COLORS",
       "badge": "NEW",
       "baseEffect": "none",
       "exposure": 4,
@@ -395,7 +395,7 @@
     {
       "id": "remote_royal_indigo",
       "name": "Royal Indigo",
-      "category": "Colors & Duotone",
+      "category": "COLORS",
       "badge": "NEW",
       "baseEffect": "none",
       "exposure": -6,
@@ -412,7 +412,7 @@
     {
       "id": "remote_crimson_pop",
       "name": "Crimson Pop",
-      "category": "Colors & Duotone",
+      "category": "COLORS",
       "badge": "",
       "baseEffect": "none",
       "exposure": 0,

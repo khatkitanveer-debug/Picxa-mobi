@@ -28,18 +28,6 @@ android {
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
 
-        // On-demand AI model sources. Point these at your own GitHub Releases
-        // (or Hugging Face repos) after forking; SHA-256 left empty means the
-        // downloader skips verification for that model.
-        buildConfigField("String", "MODEL_U2NETP_URL", "\"https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx\"")
-        buildConfigField("String", "MODEL_BIREFNET_URL", "\"https://huggingface.co/ZhengPeng7/BiRefNet/resolve/main/model.onnx\"")
-        buildConfigField("String", "MODEL_LAMA_URL", "\"https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx\"")
-        buildConfigField("String", "MODEL_REALESRGAN_URL", "\"https://huggingface.co/notaneimu/onnx-image-models/resolve/main/2x-realesrgan-x2plus.onnx\"")
-        buildConfigField("String", "SHA_U2NETP", "\"\"")
-        buildConfigField("String", "SHA_BIREFNET", "\"\"")
-        buildConfigField("String", "SHA_LAMA", "\"\"")
-        buildConfigField("String", "SHA_REALESRGAN", "\"\"")
-
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -128,7 +116,4 @@ dependencies {
 
     // EXIF orientation handling for the image importer
     implementation("androidx.exifinterface:exifinterface:1.3.7")
-
-    // ONNX Runtime with NNAPI execution provider for on-device AI
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.18.0")
 }
