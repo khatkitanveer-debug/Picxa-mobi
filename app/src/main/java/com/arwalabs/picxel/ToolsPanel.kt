@@ -78,6 +78,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -180,9 +182,9 @@ class MaskPainter {
 fun ToolsPanel(vm: EditorViewModel, activeTool: MutableState<String?>, bridge: ToolBridge) {
     val tool = activeTool.value ?: return
     Surface(
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        color = PicxelColors.Panel,
-        border = BorderStroke(1.dp, PicxelColors.Divider),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        color = GlassSurfaceColorDeep,
+        border = BorderStroke(1.dp, GlassBorderColor),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -370,6 +372,7 @@ private fun FixedFrameCropPanel(
     onOpenRotate: () -> Unit,
     onOpenPerspective: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     val aspect = remember { mutableStateOf("free") }
     val transform = remember { CropTransformState() }
 
@@ -488,7 +491,11 @@ private fun FixedFrameCropPanel(
         ChipRow(
             listOf("free", "1:1", "3:4", "3:2", "16:9", "4:5", "9:16"),
             aspect.value,
-            onSelect = { aspect.value = it; transform.reset() },
+            onSelect = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                aspect.value = it
+                transform.reset()
+            },
         )
         Spacer(Modifier.height(4.dp))
         Text(
@@ -536,6 +543,7 @@ private fun FixedFrameCropPanel(
  */
 @Composable
 private fun RotateStraightenPanel(vm: EditorViewModel, onBackToCrop: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
     val fine = remember { mutableFloatStateOf(0f) }
 
     // live preview of the straighten angle
@@ -596,7 +604,14 @@ private fun RotateStraightenPanel(vm: EditorViewModel, onBackToCrop: () -> Unit)
             fine.value,
             -45f..45f,
             valueText = "%.1f\u00b0".format(fine.value),
-        ) { fine.value = (it * 2f).toInt() / 2f } // snap to 0.5-degree steps
+        ) { v ->
+            val snapped = (v * 2f).toInt() / 2f // snap to 0.5-degree steps
+            // light tick when the angle crosses zero
+            if ((fine.value < 0f && snapped >= 0f) || (fine.value > 0f && snapped <= 0f)) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            fine.value = snapped
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionButton("Reset", enabled = abs(fine.value) > 0.2f) {
                 fine.value = 0f
@@ -1080,6 +1095,7 @@ private fun AdjustToolPanel(vm: EditorViewModel) {
     )
     val values = remember { mutableStateOf(params.associate { it.key to 0f }) }
     val selected = remember { mutableStateOf(params.first().key) }
+    val haptics = LocalHapticFeedback.current
 
     val amount = values.value[selected.value] ?: 0f
 
@@ -1108,6 +1124,11 @@ private fun AdjustToolPanel(vm: EditorViewModel) {
             -100f..100f,
             valueText = "%.0f".format(amount),
         ) { v ->
+            // light tick when the slider crosses zero
+            val prev = values.value[selected.value] ?: 0f
+            if ((prev < 0f && v >= 0f) || (prev > 0f && v <= 0f)) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
             values.value = values.value + (selected.value to v)
         }
         Spacer(Modifier.height(6.dp))
@@ -1338,12 +1359,7 @@ private fun AiEnhanceToolPanel(vm: EditorViewModel) {
         Spacer(Modifier.height(10.dp))
         if (vm.aiRunning.value) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = PicxelColors.Accent)
-                Text(
-                    vm.aiStatus.value.ifEmpty { "Working…" },
-                    color = PicxelColors.TextSecondary,
-                    fontSize = 11.sp,
-                )
+                StatusPill(vm.aiStatus.value.ifEmpty { "Working…" })
                 Spacer(Modifier.weight(1f))
                 ActionButton("Cancel", enabled = true) { vm.cancelAi() }
             }

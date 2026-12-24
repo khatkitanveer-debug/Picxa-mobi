@@ -421,7 +421,9 @@ fun CollageScreen(onBack: () -> Unit) {
                                         radius = cornerRadius.value,
                                     )
                                 }
-                                savedMsg.value = if (saveBitmapToGallery(AppContext.get(), bmp, "jpeg") != null) {
+                                val saved = saveBitmapToGallery(AppContext.get(), bmp, "jpeg")
+                                if (saved != null) DraftStore.record(AppContext.get(), bmp)
+                                savedMsg.value = if (saved != null) {
                                     "Saved to gallery"
                                 } else {
                                     "Save failed"

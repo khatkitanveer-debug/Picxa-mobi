@@ -181,6 +181,9 @@ sealed class EditOp {
     data class Expand(val factor: Float, val useAi: Boolean) : EditOp() {
         override fun label() = "AI Expand"
     }
+    data class SetBackground(val json: String) : EditOp() {
+        override fun label() = "Background"
+    }
 }
 
 fun pointsToJson(points: List<List<Float>>, w: Int, h: Int): String {
@@ -342,6 +345,53 @@ class EditorViewModel : ViewModel() {
             } catch (e: Exception) {
                 Log.e(TAG, "unexpected failure loading $uri", e)
                 statusText.value = "Could not open image — ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
+    /**
+     * Open a generated bitmap (Blank Canvas) directly as the editing source —
+     * same proxy pipeline, undo stacks and export replay as [load].
+     */
+    fun loadBitmap(bmp: Bitmap) {
+        busy.value = true
+        statusText.value = ""
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val full = if (bmp.config == Bitmap.Config.ARGB_8888 && bmp.isMutable) {
+                    bmp
+                } else {
+                    bmp.copy(Bitmap.Config.ARGB_8888, true)
+                }
+                val longSide = max(full.width, full.height)
+                val scale = (PROXY_MAX.toFloat() / longSide).coerceAtMost(1f)
+                val pw = (full.width * scale).toInt().coerceAtLeast(1)
+                val ph = (full.height * scale).toInt().coerceAtLeast(1)
+                var p = if (pw == full.width && ph == full.height) {
+                    full.copy(Bitmap.Config.ARGB_8888, true)
+                } else {
+                    Bitmap.createScaledBitmap(full, pw, ph, true)
+                }
+                if (!p.isMutable || p.config != Bitmap.Config.ARGB_8888) {
+                    val m = p.copy(Bitmap.Config.ARGB_8888, true)
+                    if (m !== p) p.recycle()
+                    p = m
+                }
+                original = full
+                proxy.value = p
+                sourceUri = null
+                ops.clear()
+                assets.clear()
+                overlays.clear()
+                undoStack.clear()
+                redoStack.clear()
+                refreshFlags()
+                recompose()
+            } catch (e: OutOfMemoryError) {
+                Log.e(TAG, "out of memory opening canvas", e)
+                statusText.value = "Not enough memory to create this canvas"
             } finally {
                 busy.value = false
             }
@@ -647,6 +697,11 @@ class EditorViewModel : ViewModel() {
                 objEngine.remove(base, mask, useAi = op.useAi) { }
             }
             is EditOp.Expand -> expandCanvas(base, op.factor, op.useAi)
+            is EditOp.SetBackground -> {
+                val spec = BackgroundSpec.fromJson(op.json)
+                    ?: return@withContext base.copy(Bitmap.Config.ARGB_8888, false)
+                BackgroundComposer.compose(base, spec, source = original, photoBg = null)
+            }
         }
     }
 
@@ -843,30 +898,81 @@ class EditorViewModel : ViewModel() {
 
     // ------------------------------------------------------- export
 
-    suspend fun export(context: Context, format: String): Uri? = withContext(Dispatchers.Default) {
-        val src0 = original ?: return@withContext null
+    /**
+     * Replay every edit on the untouched original at export resolution
+     * (optionally upscaled by [scale], memory-capped), then draw overlays.
+     */
+    private suspend fun renderFinal(scale: Float = 1f): Bitmap = withContext(Dispatchers.Default) {
+        val src0 = original ?: error("no image loaded")
+        // guard memory: cap the export at EXPORT_MAX_PIXELS
+        val cap = EXPORT_MAX_PIXELS.toFloat()
+        val src = if (src0.width.toLong() * src0.height > EXPORT_MAX_PIXELS) {
+            val s = kotlin.math.sqrt(cap / (src0.width.toFloat() * src0.height))
+            Bitmap.createScaledBitmap(src0, (src0.width * s).toInt(), (src0.height * s).toInt(), true)
+        } else {
+            src0
+        }
+        var bmp = src.copy(Bitmap.Config.ARGB_8888, false)
+        for (op in ops) {
+            val prev = bmp
+            bmp = applyOp(prev, op)
+            if (bmp !== prev) prev.recycle()
+        }
+        // Ultra HD upscale happens BEFORE overlays so text stays crisp
+        val scaled = if (scale > 1.01f) {
+            var tw = (bmp.width * scale).toInt().coerceAtLeast(16)
+            var th = (bmp.height * scale).toInt().coerceAtLeast(16)
+            if (tw.toLong() * th > EXPORT_MAX_PIXELS) {
+                val s = kotlin.math.sqrt(EXPORT_MAX_PIXELS.toFloat() / (tw.toLong() * th))
+                tw = (tw * s).toInt().coerceAtLeast(16)
+                th = (th * s).toInt().coerceAtLeast(16)
+            }
+            val up = Bitmap.createScaledBitmap(bmp, tw, th, true)
+            if (up !== bmp) bmp.recycle()
+            up
+        } else {
+            bmp
+        }
+        val out = scaled.copy(Bitmap.Config.ARGB_8888, true)
+        if (out !== scaled) scaled.recycle()
+        drawOverlays(Canvas(out), overlays, out.width, out.height)
+        out
+    }
+
+    /** Save the finished image to Pictures/Picxel ("png" keeps alpha). */
+    suspend fun export(context: Context, format: String, scale: Float = 1f): Uri? = withContext(Dispatchers.Default) {
+        if (original == null) return@withContext null
         busy.value = true
         try {
-            // guard memory: cap the export at EXPORT_MAX_PIXELS
-            val cap = EXPORT_MAX_PIXELS.toFloat()
-            val src = if (src0.width.toLong() * src0.height > EXPORT_MAX_PIXELS) {
-                val s = kotlin.math.sqrt(cap / (src0.width.toFloat() * src0.height))
-                Bitmap.createScaledBitmap(src0, (src0.width * s).toInt(), (src0.height * s).toInt(), true)
-            } else {
-                src0
-            }
-            var bmp = src.copy(Bitmap.Config.ARGB_8888, false)
-            for (op in ops) {
-                val prev = bmp
-                bmp = applyOp(prev, op)
-                if (bmp !== prev) prev.recycle()
-            }
-            val out = bmp.copy(Bitmap.Config.ARGB_8888, true)
-            if (out !== bmp) bmp.recycle()
-            drawOverlays(Canvas(out), overlays, out.width, out.height)
+            val out = renderFinal(scale)
             val uri = saveBitmapToGallery(context, out, format)
             out.recycle()
             uri
+        } finally {
+            busy.value = false
+        }
+    }
+
+    /** Render the finished image into the app cache and return a shareable content Uri. */
+    suspend fun exportForShare(context: Context, format: String, scale: Float = 1f): Uri? = withContext(Dispatchers.Default) {
+        if (original == null) return@withContext null
+        busy.value = true
+        try {
+            val out = renderFinal(scale)
+            val dir = java.io.File(context.cacheDir, "share").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val f = java.io.File(dir, "Picxel_$stamp.${format.lowercase(Locale.US)}")
+            f.outputStream().use { os ->
+                out.compress(
+                    if (format == "png") Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,
+                    if (format == "png") 100 else 95,
+                    os,
+                )
+            }
+            out.recycle()
+            androidx.core.content.FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", f,
+            )
         } finally {
             busy.value = false
         }

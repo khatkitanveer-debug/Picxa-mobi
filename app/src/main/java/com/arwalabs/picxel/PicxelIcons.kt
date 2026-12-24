@@ -468,6 +468,62 @@ object PicxelIcons {
         }.build()
     }
 
+    // -------------------------------------------------- Home / polish icons
+
+    /** Eye icon — hold-to-compare Before / After button in the editor. */
+    val Eye: ImageVector by lazy {
+        strokeIcon("Eye") {
+            moveTo(2.5f, 12f)
+            curveTo(5.0f, 7.2f, 8.4f, 5.0f, 12f, 5.0f)
+            curveTo(15.6f, 5.0f, 19.0f, 7.2f, 21.5f, 12.0f)
+            curveTo(19.0f, 16.8f, 15.6f, 19.0f, 12f, 19.0f)
+            curveTo(8.4f, 19.0f, 5.0f, 16.8f, 2.5f, 12.0f)
+            close()
+            arcTo(3.2f, 3.2f, 0f, true, false, 12f, 8.8f)
+            arcTo(3.2f, 3.2f, 0f, true, false, 12f, 15.2f)
+            arcTo(3.2f, 3.2f, 0f, true, false, 12f, 8.8f)
+        }
+    }
+
+    /** Plus-in-square — "Start Editing" hero action on the Home screen. */
+    val PlusSquare: ImageVector by lazy {
+        strokeIcon("PlusSquare") {
+            moveTo(5f, 5f); lineTo(19f, 5f); curveTo(19.6f, 5f, 20f, 5.4f, 20f, 6f)
+            lineTo(20f, 18f); curveTo(20f, 18.6f, 19.6f, 19f, 19f, 19f); lineTo(5f, 19f)
+            curveTo(4.4f, 19f, 4f, 18.6f, 4f, 18f); lineTo(4f, 6f); curveTo(4f, 5.4f, 4.4f, 5f, 5f, 5f); close()
+            moveTo(12f, 8.5f); lineTo(12f, 15.5f)
+            moveTo(8.5f, 12f); lineTo(15.5f, 12f)
+        }
+    }
+
+    /** Photo grid — Collage shortcut tile. */
+    val Collage: ImageVector by lazy {
+        strokeIcon("Collage") {
+            moveTo(5f, 5f); lineTo(11f, 5f); curveTo(11.6f, 5f, 12f, 5.4f, 12f, 6f)
+            lineTo(12f, 11f); curveTo(12f, 11.6f, 11.6f, 12f, 11f, 12f); lineTo(5f, 12f)
+            curveTo(4.4f, 12f, 4f, 11.6f, 4f, 11f); lineTo(4f, 6f); curveTo(4f, 5.4f, 4.4f, 5f, 5f, 5f); close()
+            moveTo(14f, 5f); lineTo(19f, 5f); curveTo(19.6f, 5f, 20f, 5.4f, 20f, 6f)
+            lineTo(20f, 11f); curveTo(20f, 11.6f, 19.6f, 12f, 19f, 12f); lineTo(14f, 12f)
+            curveTo(13.4f, 12f, 13f, 11.6f, 13f, 11f); lineTo(13f, 6f); curveTo(13f, 5.4f, 13.4f, 5f, 14f, 5f); close()
+            moveTo(5f, 14f); lineTo(11f, 14f); curveTo(11.6f, 14f, 12f, 14.4f, 12f, 15f)
+            lineTo(12f, 18f); curveTo(12f, 18.6f, 11.6f, 19f, 11f, 19f); lineTo(5f, 19f)
+            curveTo(4.4f, 19f, 4f, 18.6f, 4f, 18f); lineTo(4f, 15f); curveTo(4f, 14.4f, 4.4f, 14f, 5f, 14f); close()
+            moveTo(14f, 14f); lineTo(19f, 14f); curveTo(19.6f, 14f, 20f, 14.4f, 20f, 15f)
+            lineTo(20f, 18f); curveTo(20f, 18.6f, 19.6f, 19f, 19f, 19f); lineTo(14f, 19f)
+            curveTo(13.4f, 19f, 13f, 18.6f, 13f, 18f); lineTo(13f, 15f); curveTo(13f, 14.4f, 13.4f, 14f, 14f, 14f); close()
+        }
+    }
+
+    /** Blank canvas — new-canvas shortcut tile. */
+    val BlankCanvas: ImageVector by lazy {
+        strokeIcon("BlankCanvas") {
+            moveTo(5f, 5f); lineTo(19f, 5f); curveTo(19.6f, 5f, 20f, 5.4f, 20f, 6f)
+            lineTo(20f, 18f); curveTo(20f, 18.6f, 19.6f, 19f, 19f, 19f); lineTo(5f, 19f)
+            curveTo(4.4f, 19f, 4f, 18.6f, 4f, 18f); lineTo(4f, 6f); curveTo(4f, 5.4f, 4.4f, 5f, 5f, 5f); close()
+            moveTo(8.5f, 15.5f); curveTo(10.5f, 9.0f, 13.5f, 15.5f, 15.5f, 8.5f)
+        }
+    }
+
     // -------------------------------------------------- Adjust icon strip
 
     val AdjustBrightness: ImageVector by lazy {

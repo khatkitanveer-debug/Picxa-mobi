@@ -3,12 +3,15 @@ package com.arwalabs.picxel
 import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,7 +61,8 @@ class PicxelApp : Application() {
 
 /**
  * Session store that hands the picked image from the gallery (or an external
- * SEND/VIEW intent) to the editor without routing it through a nav route
+ * SEND/VIEW intent, a Home quick-action pick, or a generated Blank Canvas)
+ * to the editor / Remove BG studio without routing it through a nav route
  * string: content:// URIs contain ':', '/' and '%' which are fragile inside
  * percent-encoded route arguments (double decoding and mis-segmentation
  * broke image loading). A process-wide store is loss-free by construction.
@@ -67,22 +71,53 @@ object PendingImage {
     @Volatile
     var uri: Uri? = null
 
+    /** Generated bitmap (Blank Canvas) — takes precedence over [uri]. */
+    @Volatile
+    var bitmap: Bitmap? = null
+
+    /** Quick-action target: "removebg" | "ai_enhance" | "crop" | "effects". */
+    @Volatile
+    var target: String? = null
+
     /** Consume the pending image (read-and-clear) for one editor instance. */
     fun consume(): Uri? {
         val u = uri
         uri = null
         return u
     }
+
+    /** Consume the pending generated canvas bitmap (read-and-clear). */
+    fun consumeBitmap(): Bitmap? {
+        val b = bitmap
+        bitmap = null
+        return b
+    }
+
+    /** Consume the Home quick-action target (read-and-clear). */
+    fun takeTarget(): String? {
+        val t = target
+        target = null
+        return t
+    }
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Full edge-to-edge rendering: transparent dark system bars over the
+        // matte #121212 background (screens add their own insets padding).
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         // Incoming SEND/VIEW share: most apps attach the image via EXTRA_STREAM
         // rather than intent.data — accept both, then route it through the
         // session store (never through a percent-encoded route argument).
         val startUri: Uri? = intent?.data ?: incomingStreamUri()
-        if (startUri != null) PendingImage.uri = startUri
+        if (startUri != null) {
+            PendingImage.uri = startUri
+            PendingImage.bitmap = null
+        }
         setContent {
             PicxelTheme {
                 PicxelApp(hasIncoming = startUri != null)
@@ -104,7 +139,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun PicxelApp(hasIncoming: Boolean = false) {
     val nav = rememberNavController()
-    val startRoute = if (hasIncoming) "editor" else "gallery"
+    val startRoute = if (hasIncoming) "editor" else "home"
 
     // silent OTA check on app start
     LaunchedEffect(Unit) { OtaUpdateManager.checkSilently() }
@@ -112,9 +147,19 @@ fun PicxelApp(hasIncoming: Boolean = false) {
     Box(Modifier.fillMaxSize()) {
         PermissionGate {
         NavHost(navController = nav, startDestination = startRoute) {
+            composable("home") {
+                HomeScreen(
+                    onOpenEditor = { nav.navigate("editor") },
+                    onOpenRemoveBg = { nav.navigate("removebg") },
+                    onOpenCollage = { nav.navigate("collage") },
+                    onOpenGallery = { nav.navigate("gallery") },
+                    onOpenSettings = { nav.navigate("settings") },
+                )
+            }
             composable("gallery") {
                 GalleryScreen(
                     onEditImage = { uri ->
+                        PendingImage.bitmap = null
                         PendingImage.uri = uri
                         nav.navigate("editor")
                     },
@@ -126,8 +171,17 @@ fun PicxelApp(hasIncoming: Boolean = false) {
                 val vm: EditorViewModel = viewModel()
                 EditorScreen(vm = vm, onBack = { nav.popBackStack() })
             }
+            composable("removebg") {
+                RemoveBgScreen(onBack = { nav.popBackStack() })
+            }
             composable("collage") {
                 CollageScreen(onBack = { nav.popBackStack() })
+            }
+            composable("settings") {
+                SettingsScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenAiSettings = { nav.navigate("ai_settings") },
+                )
             }
             composable("ai_settings") {
                 AiSettingsScreen(onBack = { nav.popBackStack() })

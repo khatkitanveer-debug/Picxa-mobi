@@ -1,14 +1,25 @@
 package com.arwalabs.picxel
 
 import android.graphics.Bitmap
+import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitRelease
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -29,6 +40,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
@@ -56,6 +68,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -75,8 +88,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -554,8 +569,13 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
         val picked = PendingImage.consume()
         if (picked != null) {
             vm.load(picked)
-        } else if (vm.preview.value == null && vm.statusText.value.isEmpty()) {
-            vm.statusText.value = "No photo selected — pick one from the gallery"
+        } else {
+            val canvasBmp = PendingImage.consumeBitmap()
+            if (canvasBmp != null) {
+                vm.loadBitmap(canvasBmp)
+            } else if (vm.preview.value == null && vm.statusText.value.isEmpty()) {
+                vm.statusText.value = "No photo selected — pick one below to start editing"
+            }
         }
     }
 
@@ -565,9 +585,36 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
     val showAiSheet = remember { mutableStateOf(false) }
     val showExportDialog = remember { mutableStateOf(false) }
     val showTextStudio = remember { mutableStateOf(false) }
+
+    // Quick-action routing from the Home screen: Remove BG / AI Enhance /
+    // Crop & Rotate / Effects open straight into the right tool.
+    LaunchedEffect(Unit) {
+        when (PendingImage.takeTarget()) {
+            "removebg" -> currentTab.value = "removebg"
+            "ai_enhance" -> {
+                currentTab.value = "tools"
+                activeTool.value = "ai_enhance"
+            }
+            "crop" -> {
+                currentTab.value = "tools"
+                activeTool.value = "crop"
+                showToolsPopover.value = false
+            }
+            "effects" -> currentTab.value = "effects"
+        }
+    }
     val exportBusy = remember { mutableStateOf(false) }
     val savedMsg = remember { mutableStateOf("") }
     val showDiscardDialog = remember { mutableStateOf(false) }
+    // Before / After hold-to-compare + smart export selections
+    val comparing = remember { mutableStateOf(false) }
+    val exportFormat = remember { mutableStateOf(PicxelPrefs.exportFormat()) }
+    val exportScale = remember { mutableStateOf(1f) }
+    val shareBusy = remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    val emptyPickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { picked -> picked?.let { vm.load(it) } }
 
     // --------------------------- accidental-exit protection (UP11)
     // `x` button and Android Back never close the editor while unsaved edits
@@ -586,8 +633,9 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
         showDiscardDialog.value = false
         exportBusy.value = true
         scope.launch {
-            val u = vm.export(AppContext.get(), "jpeg")
+            val u = vm.export(AppContext.get(), exportFormat.value, exportScale.value)
             exportBusy.value = false
+            if (u != null) DraftStore.record(AppContext.get(), vm.preview.value)
             vm.statusText.value = if (u != null) "Saved to Pictures/Picxel" else "Save failed"
             vm.close()
             onBack()
@@ -633,7 +681,8 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                     onClick = {
                         vm.statusText.value = "Saving..."
                         scope.launch {
-                            val u = vm.export(AppContext.get(), "jpeg")
+                            val u = vm.export(AppContext.get(), exportFormat.value, exportScale.value)
+                            if (u != null) DraftStore.record(AppContext.get(), vm.preview.value)
                             vm.statusText.value = if (u != null) "Saved to Pictures/Picxel" else "Save failed"
                         }
                     },
@@ -650,7 +699,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
             // ------------------------------------------------ canvas
             Box(Modifier.weight(1f).fillMaxWidth().background(PicxelColors.Canvas)) {
                 EditorCanvas(
-                    bitmap = vm.preview.value,
+                    bitmap = if (comparing.value) vm.original else vm.preview.value,
                     state = canvasState,
                     // plain matte dark gray canvas; the checkerboard is only
                     // shown inside Remove BG for transparent cutouts
@@ -671,16 +720,13 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                         if (vm.aiRunning.value) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                CircularProgressIndicator(color = PicxelColors.Accent)
-                                if (vm.aiStatus.value.isNotEmpty()) {
-                                    Text(
-                                        vm.aiStatus.value,
-                                        color = PicxelColors.TextPrimary,
-                                        fontSize = 12.sp,
-                                    )
-                                }
+                                ShimmerBox(
+                                    Modifier.size(width = 220.dp, height = 140.dp),
+                                    cornerRadius = 16,
+                                )
+                                StatusPill(vm.aiStatus.value.ifEmpty { "Working…" })
                                 Surface(
                                     onClick = { vm.cancelAi() },
                                     shape = RoundedCornerShape(20.dp),
@@ -700,6 +746,68 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                             CircularProgressIndicator(color = PicxelColors.Accent)
                         }
                     }
+                }
+
+                // ---------- Before / After hold-to-compare floating button
+                if (vm.preview.value != null && !vm.busy.value) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xB21C1C1E),
+                        border = BorderStroke(1.dp, GlassBorderColor),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 10.dp, end = 12.dp)
+                            .zIndex(3f),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            comparing.value = true
+                                            try {
+                                                awaitRelease()
+                                            } finally {
+                                                comparing.value = false
+                                            }
+                                        },
+                                    )
+                                },
+                        ) {
+                            Icon(
+                                PicxelIcons.Eye,
+                                contentDescription = "Hold to compare Before / After",
+                                tint = if (comparing.value) PicxelColors.Accent else PicxelColors.TextPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+                if (comparing.value) {
+                    StatusPill(
+                        "Before",
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 14.dp)
+                            .zIndex(3f),
+                    )
+                }
+
+                // ------------------- clean empty state when nothing is loaded
+                if (!vm.busy.value && vm.preview.value == null) {
+                    EmptyState(
+                        icon = PicxelIcons.PlusSquare,
+                        message = "No photo selected — pick one to start editing",
+                        actionLabel = "Pick a photo",
+                        onAction = {
+                            emptyPickLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        modifier = Modifier.align(Alignment.Center).zIndex(3f),
+                    )
                 }
                 if (vm.statusText.value.isNotEmpty()) {
                     Surface(
@@ -795,25 +903,35 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
             // ------------------------------------------------ panel area
             Box(Modifier.fillMaxWidth().background(PicxelColors.Background)) {
                 Column(Modifier.fillMaxWidth().imePadding()) {
-                    when (currentTab.value) {
-                        "tools" -> if (activeTool.value != null) ToolsPanel(vm, activeTool, bridge)
-                        "effects" -> EffectsPanel(vm)
-                        "removebg" -> QuickRemoveBgPanel(vm)
-                        "text" -> {
-                            Surface(
-                                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-                                color = PicxelColors.Panel,
-                                border = BorderStroke(1.dp, PicxelColors.Divider),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(Modifier.padding(14.dp)) {
-                                    Text(
-                                        "Text Studio: typography, bends, strokes, 3D depth, shadows and saved projects.",
-                                        color = PicxelColors.TextSecondary,
-                                        fontSize = 12.sp,
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    ActionButton("Open Text Studio") { showTextStudio.value = true }
+                    AnimatedContent(
+                        targetState = currentTab.value,
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(180)) +
+                                slideInVertically(animationSpec = tween(180)) { it / 10 })
+                                .togetherWith(fadeOut(animationSpec = tween(120)))
+                        },
+                        label = "editorPanel",
+                    ) { tab ->
+                        when (tab) {
+                            "tools" -> if (activeTool.value != null) ToolsPanel(vm, activeTool, bridge)
+                            "effects" -> EffectsPanel(vm)
+                            "removebg" -> QuickRemoveBgPanel(vm)
+                            "text" -> {
+                                Surface(
+                                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                                    color = GlassSurfaceColorDeep,
+                                    border = BorderStroke(1.dp, GlassBorderColor),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(Modifier.padding(14.dp)) {
+                                        Text(
+                                            "Text Studio: typography, bends, strokes, 3D depth, shadows and saved projects.",
+                                            color = PicxelColors.TextSecondary,
+                                            fontSize = 12.sp,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        ActionButton("Open Text Studio") { showTextStudio.value = true }
+                                    }
                                 }
                             }
                         }
@@ -823,8 +941,10 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
 
             // ---------------------------------- clean 4-item Picsart bottom bar
             Surface(
-                color = PicxelColors.Background,
-                border = BorderStroke(0.5.dp, PicxelColors.Divider),
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                color = Color(0xF21C1C1E),
+                border = BorderStroke(1.dp, GlassBorderColor),
+                shadowElevation = 18.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -841,6 +961,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                             selected = currentTab.value == tab.id,
                             modifier = Modifier.weight(1f),
                             onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (tab.id == "tools" && currentTab.value == "tools") {
                                     if (activeTool.value != null) {
                                         activeTool.value = null
@@ -975,48 +1096,151 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
     }
 
     if (showExportDialog.value) {
-        AlertDialog(
-            onDismissRequest = { if (!exportBusy.value) showExportDialog.value = false },
-            title = { Text("Export full-resolution") },
-            text = {
-                Column {
-                    if (exportBusy.value) {
-                        CircularProgressIndicator()
-                        Text("Replaying edits on the untouched original…")
-                    } else {
-                        Text("Edits are applied to the original photo and saved to Pictures/Picxel.")
-                        savedMsg.value.takeIf { it.isNotEmpty() }?.let {
-                            Text(it, color = PicxelColors.Ok)
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { if (!exportBusy.value && !shareBusy.value) showExportDialog.value = false },
+            sheetState = sheetState,
+            containerColor = PicxelColors.Panel,
+            contentColor = PicxelColors.TextPrimary,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "Export & Save",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = PicxelColors.TextPrimary,
+                )
+                if (exportBusy.value) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                    ) {
+                        ShimmerBox(Modifier.size(width = 200.dp, height = 110.dp), cornerRadius = 14)
+                        Text(
+                            "Applying edits to the untouched original…",
+                            color = PicxelColors.TextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                } else {
+                    Text("Format", color = PicxelColors.TextSecondary, fontSize = 11.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ExportOptionCard(
+                            title = "PNG",
+                            subtitle = "Preserve Transparency",
+                            selected = exportFormat.value == "png",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                exportFormat.value = "png"
+                                PicxelPrefs.setExportFormat("png")
+                            },
+                        )
+                        ExportOptionCard(
+                            title = "JPG",
+                            subtitle = "High Quality",
+                            selected = exportFormat.value == "jpeg",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                exportFormat.value = "jpeg"
+                                PicxelPrefs.setExportFormat("jpeg")
+                            },
+                        )
+                    }
+                    Text("Quality / Scale", color = PicxelColors.TextSecondary, fontSize = 11.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ExportOptionCard(
+                            title = "Standard",
+                            subtitle = "100%",
+                            selected = exportScale.value < 1.5f,
+                            modifier = Modifier.weight(1f),
+                            onClick = { exportScale.value = 1f },
+                        )
+                        ExportOptionCard(
+                            title = "Ultra HD",
+                            subtitle = "2x",
+                            selected = exportScale.value > 1.5f,
+                            modifier = Modifier.weight(1f),
+                            onClick = { exportScale.value = 2f },
+                        )
+                    }
+                    savedMsg.value.takeIf { it.isNotEmpty() }?.let {
+                        Text(it, color = PicxelColors.Ok, fontSize = 12.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ActionButton("Save to Gallery") {
+                            exportBusy.value = true
+                            scope.launch {
+                                val u = vm.export(AppContext.get(), exportFormat.value, exportScale.value)
+                                exportBusy.value = false
+                                if (u != null) DraftStore.record(AppContext.get(), vm.preview.value)
+                                savedMsg.value = if (u != null) "Saved to Pictures/Picxel" else "Save failed"
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                shareBusy.value = true
+                                scope.launch {
+                                    val uri = vm.exportForShare(AppContext.get(), exportFormat.value, exportScale.value)
+                                    shareBusy.value = false
+                                    if (uri != null) {
+                                        val send = Intent(Intent.ACTION_SEND).apply {
+                                            type = if (exportFormat.value == "png") "image/png" else "image/jpeg"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        runCatching {
+                                            AppContext.get().startActivity(Intent.createChooser(send, "Share image"))
+                                        }.onFailure { statusText.value = "Could not open the share sheet" }
+                                    } else {
+                                        statusText.value = "Share failed"
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = PicxelColors.PanelRaised,
+                            border = BorderStroke(1.dp, PicxelColors.Divider),
+                            modifier = Modifier.height(44.dp),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (shareBusy.value) {
+                                    CircularProgressIndicator(
+                                        Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = PicxelColors.AccentSoft,
+                                    )
+                                } else {
+                                    Icon(
+                                        PicxelIcons.ArrowNext,
+                                        contentDescription = null,
+                                        tint = PicxelColors.AccentSoft,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                Text(
+                                    "Share",
+                                    color = PicxelColors.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                if (!exportBusy.value) {
-                    Row {
-                        TextButton(onClick = {
-                            exportBusy.value = true
-                            scope.launch {
-                                val u = vm.export(AppContext.get(), "jpeg")
-                                exportBusy.value = false
-                                savedMsg.value = if (u != null) "Saved JPEG to gallery" else "Save failed"
-                            }
-                        }) { Text("JPEG 95%") }
-                        TextButton(onClick = {
-                            exportBusy.value = true
-                            scope.launch {
-                                val u = vm.export(AppContext.get(), "png")
-                                exportBusy.value = false
-                                savedMsg.value = if (u != null) "Saved PNG to gallery" else "Save failed"
-                            }
-                        }) { Text("PNG") }
-                    }
-                }
-            },
-            dismissButton = {
-                if (!exportBusy.value) TextButton(onClick = { showExportDialog.value = false }) { Text("Close") }
-            },
-        )
+                Spacer(Modifier.height(10.dp))
+            }
+        }
     }
 
     // --------------------------- Discard changes? (accidental-exit guard)
@@ -1060,19 +1284,20 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
 /**
  * In-editor quick background removal: one tap calls the high-accuracy online
  * matting service (BRIA RMBG-2.0 class) with live status text and a working
- * Cancel button. The cutout keeps transparency (export as PNG); the full
- * background-replacement studio lives in the gallery Remove BG flow.
+ * Cancel button. The moment the cutout exists, the full Picsart-style
+ * Background Replacer bar appears — Transparent / White / Black / Ice Blue /
+ * custom hex, 20 studio solids, 8 gradients, Edge Smooth / Feather and Drop
+ * Shadow sliders, Apply / Reset — committed as a replayable
+ * [EditOp.SetBackground] so undo and export stay lossless.
  */
 @Composable
 fun QuickRemoveBgPanel(vm: EditorViewModel) {
-    Column(Modifier.padding(12.dp)) {
-        Text(
-            "Removes the background with the high-accuracy online matting model (BRIA RMBG-2.0 class). " +
-                "The cutout keeps transparency — export as PNG to keep it.",
-            color = PicxelColors.TextSecondary,
-            fontSize = 11.sp,
-        )
-        Spacer(Modifier.height(8.dp))
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(12.dp),
+    ) {
         if (vm.aiRunning.value) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = PicxelColors.Accent)
@@ -1085,17 +1310,83 @@ fun QuickRemoveBgPanel(vm: EditorViewModel) {
                 ActionButton("Cancel", enabled = true) { vm.cancelAi() }
             }
         } else {
-            ActionButton("Remove background", enabled = !vm.busy.value) {
+            Text(
+                "One tap removes the background with the high-accuracy online matting model " +
+                    "(BRIA RMBG-2.0 class — hair, fur and clothing edges preserved). " +
+                    "Then restyle it below: colors, gradients, feather and shadow.",
+                color = PicxelColors.TextSecondary,
+                fontSize = 11.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            ActionButton(
+                "Remove background",
+                enabled = !vm.busy.value && vm.preview.value != null,
+            ) {
                 vm.commitAi(EditOp.AiRemoveBg("online")) { status -> vm.aiStatus.value = status }
             }
         }
-        if (vm.proxy.value?.let { !it.isRecycled && it.hasAlpha() } == true) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Image has transparency — export as PNG to keep it.",
-                color = PicxelColors.Ok,
-                fontSize = 11.sp,
+
+        // ------- Background Replacer (appears right after the cutout exists)
+        if (vm.ops.any { it is EditOp.AiRemoveBg }) {
+            Spacer(Modifier.height(12.dp))
+            val spec = remember { mutableStateOf(BackgroundSpec()) }
+            // live preview of the chosen background while tweaking
+            LaunchedEffect(spec.value) {
+                vm.setPreviewOp(EditOp.SetBackground(spec.value.toJson()))
+            }
+            DisposableEffect(Unit) {
+                onDispose { vm.setPreviewOp(null) }
+            }
+            BackgroundReplacerBar(
+                spec = spec.value,
+                onSpecChange = { spec.value = it },
+                onApply = {
+                    vm.commit(EditOp.SetBackground(spec.value.toJson()))
+                    spec.value = BackgroundSpec()
+                    vm.statusText.value = "Background applied"
+                },
+                onReset = {
+                    spec.value = BackgroundSpec()
+                    vm.setPreviewOp(null)
+                },
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Tip: export as PNG to preserve transparency when the background is Transparent.",
+                color = PicxelColors.TextSecondary,
+                fontSize = 10.sp,
+            )
+        }
+    }
+}
+
+/** Selectable option card used by the Smart Export sheet (PNG/JPG, scale). */
+@Composable
+private fun ExportOptionCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) GlassActiveTint else PicxelColors.PanelRaised,
+        border = BorderStroke(
+            if (selected) 2.dp else 1.dp,
+            if (selected) GlassActiveBorder else PicxelColors.Divider,
+        ),
+        modifier = modifier,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) PicxelColors.AccentSoft else PicxelColors.TextPrimary,
+            )
+            Text(subtitle, fontSize = 10.sp, color = PicxelColors.TextSecondary)
         }
     }
 }

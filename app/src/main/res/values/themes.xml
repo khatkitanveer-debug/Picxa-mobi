@@ -1,8 +1,11 @@
 <resources>
     <style name="Theme.Picxel" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/picxel_background</item>
-        <item name="android:statusBarColor">@color/picxel_background</item>
-        <item name="android:navigationBarColor">@color/picxel_background</item>
+        <!-- Edge-to-edge: the activity draws behind fully transparent dark
+             system bars (enableEdgeToEdge in MainActivity) and screens add
+             their own statusBarsPadding / navigationBarsPadding. -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

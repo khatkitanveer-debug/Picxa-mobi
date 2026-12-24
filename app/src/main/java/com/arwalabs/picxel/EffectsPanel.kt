@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -47,7 +48,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -123,12 +126,12 @@ fun EffectsPanel(vm: EditorViewModel) {
         }
     }
 
-    // Build a small ~128px seed thumbnail from the current working proxy
+    // Build a ~200px seed thumbnail from the current working proxy
     LaunchedEffect(vm.proxy.value) {
         val p = vm.proxy.value ?: return@LaunchedEffect
         if (p.isRecycled || p.width <= 0 || p.height <= 0) return@LaunchedEffect
         val longSide = maxOf(p.width, p.height)
-        val s = (128f / longSide).coerceAtMost(1f)
+        val s = (200f / longSide).coerceAtMost(1f)
         val w = (p.width * s).toInt().coerceAtLeast(16)
         val h = (p.height * s).toInt().coerceAtLeast(16)
         val seed = withContext(Dispatchers.Default) {
@@ -174,9 +177,9 @@ fun EffectsPanel(vm: EditorViewModel) {
     }
 
     Surface(
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        color = PicxelColors.Panel,
-        border = BorderStroke(1.dp, PicxelColors.Divider),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        color = GlassSurfaceColorDeep,
+        border = BorderStroke(1.dp, GlassBorderColor),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -272,12 +275,27 @@ fun EffectsPanel(vm: EditorViewModel) {
 
             Spacer(Modifier.height(4.dp))
 
-            // Thumbnails strip (compact, subtle labels — no HOT/NEW clutter)
+            // Inline Intensity slider sits ABOVE the strip once a filter is
+            // selected (Picsart behaviour) — full 0..100% live preview.
+            val active = selectedPreset
+            if (active != null && active.id != "none") {
+                CompactEffectSlider(
+                    label = "Intensity",
+                    value = strength.intValue.toFloat(),
+                    range = 0f..100f,
+                    valueText = "${strength.intValue}%",
+                    onChange = { strength.intValue = it.toInt() },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+
+            // Thumbnails strip — large live preview cards with subtle labels
             if (visiblePresets.isEmpty() && category == "Favorites") {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .height(86.dp)
+                        .height(118.dp)
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -286,6 +304,19 @@ fun EffectsPanel(vm: EditorViewModel) {
                         color = PicxelColors.TextSecondary,
                         fontSize = 12.sp,
                     )
+                }
+            } else if (thumbs.value.isEmpty()) {
+                // sleek dark shimmer placeholders while live previews render
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    repeat(4) {
+                        ShimmerBox(
+                            Modifier.size(width = 78.dp, height = 94.dp),
+                            cornerRadius = 12,
+                        )
+                    }
                 }
             } else {
                 LazyRow(
@@ -316,60 +347,49 @@ fun EffectsPanel(vm: EditorViewModel) {
                 }
             }
 
-            // Inline Intensity control + Apply (clean Picsart bottom layout)
-            val active = selectedPreset
+            // Apply / Discard row (Intensity already shown above the strip)
             if (active != null && active.id != "none") {
                 Spacer(Modifier.height(8.dp))
-                Column(Modifier.padding(horizontal = 12.dp)) {
-                    CompactEffectSlider(
-                        label = "Intensity",
-                        value = strength.intValue.toFloat(),
-                        range = 10f..100f,
-                        valueText = "${strength.intValue}%",
-                        onChange = { strength.intValue = it.toInt() },
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        onClick = {
+                            selectedPreset = null
+                            vm.setPreviewOp(null)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = PicxelColors.PanelRaised,
+                        border = BorderStroke(1.dp, PicxelColors.Divider),
                     ) {
-                        Surface(
-                            onClick = {
-                                selectedPreset = null
-                                vm.setPreviewOp(null)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = PicxelColors.PanelRaised,
-                            border = BorderStroke(1.dp, PicxelColors.Divider),
-                        ) {
-                            Text(
-                                "Discard",
-                                fontSize = 12.sp,
-                                color = PicxelColors.TextSecondary,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        Text(
+                            "Discard",
+                            fontSize = 12.sp,
+                            color = PicxelColors.TextSecondary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        onClick = {
+                            vm.commit(
+                                EditOp.Preset(active.toJsonString(), strength.intValue, fade.intValue, blend.intValue),
                             )
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Surface(
-                            onClick = {
-                                vm.commit(
-                                    EditOp.Preset(active.toJsonString(), strength.intValue, fade.intValue, blend.intValue),
-                                )
-                                vm.setPreviewOp(null)
-                                selectedPreset = null
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = PicxelColors.Accent,
-                        ) {
-                            Text(
-                                "Apply",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF0B1220),
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                            )
-                        }
+                            vm.setPreviewOp(null)
+                            selectedPreset = null
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = PicxelColors.Accent,
+                    ) {
+                        Text(
+                            "Apply",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF0B1220),
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                        )
                     }
                 }
             }
@@ -386,74 +406,86 @@ private fun EffectPresetCard(
     onSelect: () -> Unit,
     onToggleFavorite: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     val shape = RoundedCornerShape(12.dp)
     val borderColor = if (selected) PicxelColors.Accent else PicxelColors.Divider
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+    // Large 78x94dp live-preview card; label rendered on a bottom scrim.
+    Box(
         modifier = Modifier
-            .width(72.dp)
-            .clickable { onSelect() },
+            .size(width = 78.dp, height = 94.dp)
+            .clip(shape)
+            .clickable { onSelect() }
+            .border(if (selected) 2.dp else 1.dp, borderColor, shape)
+            .background(PicxelColors.PanelRaised, shape),
     ) {
-        Box(modifier = Modifier.size(68.dp)) {
-            if (bitmap != null && !bitmap.isRecycled) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = preset.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(68.dp)
-                        .clip(shape)
-                        .border(if (selected) 2.dp else 1.dp, borderColor, shape)
-                        .background(PicxelColors.PanelRaised, shape),
+        if (bitmap != null && !bitmap.isRecycled) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = preset.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    preset.name.take(2).uppercase(),
+                    fontSize = 12.sp,
+                    color = PicxelColors.TextSecondary,
                 )
-            } else {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(68.dp)
-                        .clip(shape)
-                        .border(if (selected) 2.dp else 1.dp, borderColor, shape)
-                        .background(PicxelColors.PanelRaised, shape),
-                ) {
-                    Text(
-                        preset.name.take(2).uppercase(),
-                        fontSize = 11.sp,
-                        color = PicxelColors.TextSecondary,
-                    )
-                }
-            }
-
-            // Corner heart toggle — the ONLY way to favorite. The hit box is
-            // deliberately small (26dp badge) and confined to the top-right
-            // corner so tapping/applying an effect never adds a favorite.
-            if (preset.id != "none") {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(2.dp)
-                        .size(26.dp)
-                        .clickable { onToggleFavorite() }
-                        .background(Color(0x990D0D0F), CircleShape),
-                ) {
-                    Icon(
-                        if (favorite) PicxelIcons.HeartFilled else PicxelIcons.HeartOutline,
-                        contentDescription = if (favorite) "Remove ${preset.name} from favorites" else "Save ${preset.name} to favorites",
-                        tint = if (favorite) PicxelColors.Accent else Color.White,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            preset.name,
-            fontSize = 10.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) PicxelColors.TextPrimary else PicxelColors.TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+
+        // subtle bottom scrim with the effect name
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.55f to Color.Transparent,
+                        1f to Color(0xCC0D0D0F),
+                    ),
+                ),
         )
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 5.dp),
+        ) {
+            Text(
+                preset.name,
+                fontSize = 10.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) PicxelColors.AccentSoft else Color(0xFFE4E4E7),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 5.dp),
+            )
+        }
+
+        // Corner heart toggle — the ONLY way to favorite. The hit box is
+        // deliberately small (26dp badge) and confined to the top-right
+        // corner so tapping/applying an effect never adds a favorite.
+        if (preset.id != "none") {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .size(26.dp)
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleFavorite()
+                    }
+                    .background(Color(0x990D0D0F), CircleShape),
+            ) {
+                Icon(
+                    if (favorite) PicxelIcons.HeartFilled else PicxelIcons.HeartOutline,
+                    contentDescription = if (favorite) "Remove ${preset.name} from favorites" else "Save ${preset.name} to favorites",
+                    tint = if (favorite) PicxelColors.Accent else Color.White,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
     }
 }
 
@@ -464,8 +496,9 @@ private fun CompactEffectSlider(
     range: ClosedFloatingPointRange<Float>,
     valueText: String,
     onChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Column(Modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, color = PicxelColors.TextSecondary, fontSize = 11.sp)
             Text(valueText, color = PicxelColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)

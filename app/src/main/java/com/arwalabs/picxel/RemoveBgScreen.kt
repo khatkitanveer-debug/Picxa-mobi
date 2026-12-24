@@ -7,9 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,31 +22,29 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,21 +54,24 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.min
+import kotlin.math.max
 
 /**
  * Studio-grade background removal & replacement:
  *  - One tap calls the high-accuracy ONLINE matting model (BRIA RMBG-2.0
- *    class via a free public Space) with live status text, a working Cancel
- *    button and real error messages — never a blank screen or silent no-op.
- *  - Background Changer bar right after the cutout: Transparent
- *    (checkerboard), White, Black, Ice Blue, solid palette + custom color
- *    picker, gradient swatches — with Apply / Reset.
- *  - Eraser / Restore brush on the cutout alpha, drop shadow, ratio presets,
- *    instant PNG download. The checkerboard is shown ONLY here for
- *    transparent cutouts; the main editor canvas stays plain matte gray.
+ *    class via a free public Space, honoring the user's Hugging Face token
+ *    from Settings) with live status text, a working Cancel button and real
+ *    error messages — never a blank screen or silent no-op.
+ *  - Picsart-style Background Replacer bar right after the cutout:
+ *    Transparent (checkerboard), White, Black, Ice Blue, custom hex /
+ *    color wheel, 20 studio solids, 8 studio gradients, Edge Smooth /
+ *    Feather and Drop Shadow sliders, Apply / Reset.
+ *  - Eraser / Restore brush on the cutout alpha, ratio presets, instant
+ *    PNG download. The checkerboard is shown ONLY here for transparent
+ *    cutouts; the main editor canvas stays plain matte gray.
  */
 @Composable
-fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
+fun RemoveBgScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val engine = remember { BgRemoverEngine() }
     val status = remember { mutableStateOf("") }
@@ -83,12 +82,8 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
     val source = remember { mutableStateOf<Bitmap?>(null) }
     val cutout = remember { mutableStateOf<Bitmap?>(null) }
     val display = remember { mutableStateOf<Bitmap?>(null) }
-    val bgKind = remember { mutableStateOf("transparent") } // transparent | color | gradient | blur | photo
-    val bgColor = remember { mutableStateOf("#FFFFFF") }
-    val customHue = remember { mutableFloatStateOf(203f) }
-    val customSat = remember { mutableFloatStateOf(0.9f) }
-    val bgGradient = remember { mutableIntStateOf(0) }
-    val shadow = remember { mutableStateOf(true) }
+    val spec = remember { mutableStateOf(BackgroundSpec()) }
+    val photoBg = remember { mutableStateOf<Bitmap?>(null) }
     val showSaveDialog = remember { mutableStateOf(false) }
     val savedMsg = remember { mutableStateOf("") }
     val exportBusy = remember { mutableStateOf(false) }
@@ -97,7 +92,6 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
     val brushSize = remember { mutableFloatStateOf(0.06f) }
     val brushTick = remember { mutableStateOf(0) }
     val canvasState = remember { EditorCanvasState() }
-    val photoBitmap = remember { mutableStateOf<Bitmap?>(null) }
     val ratioIdx = remember { mutableStateOf(0) } // 0 original, 1 1:1, 2 4:5, 3 16:9, 4 9:16
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
@@ -105,16 +99,29 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
             scope.launch {
                 val bmp = withContext(Dispatchers.IO) { PicxelRustBridge.decodeUri(picked, 1600) }
                 if (bmp != null) {
-                    photoBitmap.value?.recycle()
-                    photoBitmap.value = bmp
-                    bgKind.value = "photo"
+                    photoBg.value?.recycle()
+                    photoBg.value = bmp
+                    spec.value = spec.value.copy(kind = "photo")
                 }
             }
         }
     }
 
-    LaunchedEffect(uri) {
-        source.value = withContext(Dispatchers.IO) { PicxelRustBridge.decodeUri(Uri.parse(uri), 1440) }
+    // Pick up the image routed from the Home screen (or open the picker)
+    val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
+        if (picked != null) {
+            cutout.value?.recycle()
+            cutout.value = null
+            scope.launch {
+                source.value = withContext(Dispatchers.IO) { PicxelRustBridge.decodeUri(picked, 1440) }
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        val picked = PendingImage.consume()
+        if (picked != null) {
+            source.value = withContext(Dispatchers.IO) { PicxelRustBridge.decodeUri(picked, 1440) }
+        }
     }
 
     suspend fun composeDisplay() {
@@ -123,86 +130,15 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
             return
         }
         display.value = withContext(Dispatchers.Default) {
-            val w = cut.width
-            val h = cut.height
-            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val c = android.graphics.Canvas(out)
-            val kind = bgKind.value
-            when (kind) {
-                "transparent" -> { /* checkerboard drawn in UI only */ }
-                "color" -> c.drawColor(android.graphics.Color.parseColor(bgColor.value))
-                "gradient" -> {
-                    val pairs = listOf(
-                        intArrayOf(0xFF7DD3FC.toInt(), 0xFF0EA5E9.toInt()),  // ice blue
-                        intArrayOf(0xFF6A11CB.toInt(), 0xFF2575FC.toInt()),
-                        intArrayOf(0xFFF7971E.toInt(), 0xFFFFD200.toInt()),
-                        intArrayOf(0xFF11998E.toInt(), 0xFF38EF7D.toInt()),
-                        intArrayOf(0xFFEE0979.toInt(), 0xFFFF6A00.toInt()),
-                        intArrayOf(0xFF396AFC.toInt(), 0xFF2948FF.toInt()),
-                    )
-                    val p = pairs[bgGradient.intValue % pairs.size]
-                    val paint = Paint().apply {
-                        shader = android.graphics.LinearGradient(
-                            0f, 0f, w.toFloat(), h.toFloat(),
-                            p[0], p[1], android.graphics.Shader.TileMode.CLAMP,
-                        )
-                    }
-                    c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
-                }
-                "blur" -> {
-                    val src = source.value
-                    if (src != null) {
-                        // deep blur via Rust gaussian on a small copy, upscaled back
-                        val sw = (w / 6).coerceAtLeast(16)
-                        val sh = (h / 6).coerceAtLeast(16)
-                        val small = Bitmap.createScaledBitmap(src, sw, sh, true)
-                        val blurred = PicxelRustBridge.rgbaBytesToBitmap(
-                            PicxelRustBridge.applyEffect(small.toRgbaBytes(), sw, sh, "blur_gaussian", 90, 0, 0, 0f),
-                            sw, sh,
-                        )
-                        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-                        val scaled = Bitmap.createScaledBitmap(blurred, w, h, true)
-                        c.drawBitmap(scaled, 0f, 0f, paint)
-                        scaled.recycle()
-                        blurred.recycle()
-                        small.recycle()
-                    }
-                }
-                "photo" -> {
-                    val pb = photoBitmap.value
-                    if (pb != null && !pb.isRecycled) {
-                        val s = maxOf(w / pb.width.toFloat(), h / pb.height.toFloat())
-                        val dw = pb.width * s
-                        val dh = pb.height * s
-                        c.drawBitmap(
-                            pb, null,
-                            android.graphics.RectF((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f),
-                            Paint(Paint.FILTER_BITMAP_FLAG),
-                        )
-                    }
-                }
-            }
-            // subject
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            if (shadow.value && kind != "transparent") {
-                c.save()
-                val sp = Paint(paint).apply {
-                    setShadowLayer(h * 0.02f, 0f, h * 0.012f, 0x66000000)
-                }
-                c.drawBitmap(cut, 0f, 0f, sp)
-                c.restore()
-            } else {
-                c.drawBitmap(cut, 0f, 0f, paint)
-            }
-            val cropped = applyExportRatio(out, ratioIdx.value)
-            if (cropped !== out) out.recycle()
+            val composed = BackgroundComposer.compose(cut, spec.value, source.value, photoBg.value)
+            val cropped = applyExportRatio(composed, ratioIdx.value)
+            if (cropped !== composed) composed.recycle()
             cropped
         }
     }
 
     LaunchedEffect(
-        cutout.value, bgKind.value, bgColor.value, bgGradient.intValue,
-        shadow.value, brushTick.value, photoBitmap.value, ratioIdx.value,
+        cutout.value, spec.value, brushTick.value, photoBg.value, ratioIdx.value,
     ) {
         composeDisplay()
     }
@@ -215,6 +151,7 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
         removalJob = scope.launch {
             try {
                 val result = engine.removeBackground(src, refine = true, onStatus = { status.value = it })
+                cutout.value?.recycle()
                 cutout.value = result
                 status.value = ""
             } catch (e: CancellationException) {
@@ -250,11 +187,6 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
         brushTick.value++
     }
 
-    fun selectColor(hex: String) {
-        bgKind.value = "color"
-        bgColor.value = hex
-    }
-
     Box(Modifier.fillMaxSize().background(PicxelColors.Background)) {
         Column(Modifier.fillMaxSize()) {
             // top bar
@@ -274,7 +206,7 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                 Text(
                     "Remove BG",
                     color = PicxelColors.TextPrimary,
-                    style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f).padding(start = 4.dp),
                 )
                 GlassIconButton(
@@ -291,7 +223,7 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                 EditorCanvas(
                     bitmap = display.value ?: source.value,
                     state = canvasState,
-                    checkerboard = cutout.value != null && bgKind.value == "transparent",
+                    checkerboard = cutout.value != null && spec.value.kind == "transparent",
                     allowPanZoom = brushMode.value == "view",
                     onTap = { nx, ny ->
                         if (cutout.value != null && brushMode.value != "view") paintCutout(nx, ny)
@@ -303,19 +235,25 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                         if (cutout.value != null && brushMode.value != "view") paintCutout(nx, ny)
                     },
                 )
+                if (source.value == null && error.value == null) {
+                    // sleek skeleton while the photo decodes
+                    Column(
+                        Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ShimmerBox(Modifier.size(width = 260.dp, height = 170.dp), cornerRadius = 18)
+                        StatusPill("Loading photo…")
+                    }
+                }
                 if (running.value) {
                     Column(
                         Modifier.align(Alignment.Center),
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        CircularProgressIndicator(color = PicxelColors.Accent)
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            status.value.ifEmpty { "Removing background…" },
-                            color = PicxelColors.TextPrimary,
-                            fontSize = 12.sp,
-                        )
-                        Spacer(Modifier.height(6.dp))
+                        ShimmerBox(Modifier.size(width = 220.dp, height = 150.dp), cornerRadius = 16)
+                        StatusPill(status.value.ifEmpty { "Removing background…" })
                         Surface(
                             onClick = {
                                 removalJob?.cancel()
@@ -335,29 +273,32 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                         }
                     }
                 }
-                error.value?.let { msg ->
-                    Text(
-                        msg,
-                        color = PicxelColors.Danger,
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(12.dp)
-                            .background(PicxelColors.Panel, RoundedCornerShape(8.dp))
-                            .padding(8.dp),
+                if (error.value != null) {
+                    EmptyState(
+                        icon = PicxelIcons.Refresh,
+                        message = error.value ?: "Removal failed — try again",
+                        actionLabel = "Try again",
+                        onAction = { error.value = null; runRemoval() },
+                        modifier = Modifier.align(Alignment.Center),
                     )
                 }
             }
 
             // bottom controls: matte Picsart Pro sheet
             Surface(
-                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-                color = PicxelColors.Panel,
-                border = BorderStroke(1.dp, PicxelColors.Divider),
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                color = GlassSurfaceColorDeep,
+                border = BorderStroke(1.dp, GlassBorderColor),
                 shadowElevation = 12.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp)) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                ) {
                     if (cutout.value == null) {
                         Text(
                             "Removes the background with the high-accuracy online matting model " +
@@ -366,8 +307,16 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                             fontSize = 11.sp,
                         )
                         Spacer(Modifier.height(8.dp))
-                        ActionButton("Remove background", enabled = !running.value && source.value != null) {
-                            runRemoval()
+                        if (source.value == null) {
+                            ActionButton("Pick a photo", enabled = !running.value) {
+                                sourcePicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            }
+                        } else {
+                            ActionButton("Remove background", enabled = !running.value) {
+                                runRemoval()
+                            }
                         }
                     } else {
                         // brush row
@@ -397,144 +346,39 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                             )
                         }
 
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
 
-                        // ------- Background Changer bar
-                        Text(
-                            "Background",
-                            color = PicxelColors.TextPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                        // ------- Picsart-style Background Replacer bar
+                        BackgroundReplacerBar(
+                            spec = spec.value,
+                            onSpecChange = { spec.value = it },
+                            onApply = {
+                                scope.launch { composeDisplay() }
+                                savedMsg.value = "Background applied"
+                                status.value = ""
+                            },
+                            onReset = {
+                                spec.value = BackgroundSpec()
+                                photoBg.value?.recycle()
+                                photoBg.value = null
+                                ratioIdx.value = 0
+                            },
+                            showPhotoAndBlur = true,
+                            onPickPhotoBg = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            hasPhotoBg = photoBg.value != null,
                         )
-                        Spacer(Modifier.height(6.dp))
+
+                        Spacer(Modifier.height(8.dp))
+
+                        // ratio presets + re-run
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            // Transparent (checkerboard swatch)
-                            BgSwatch(
-                                selected = bgKind.value == "transparent",
-                                onClick = { bgKind.value = "transparent" },
-                            ) {
-                                Canvas(Modifier.size(30.dp)) {
-                                    val cell = size.width / 4f
-                                    var x = 0f
-                                    while (x < size.width) {
-                                        var y = 0f
-                                        while (y < size.height) {
-                                            drawRect(
-                                                color = if (((x / cell + y / cell).toInt() % 2) == 0)
-                                                    Color(0xFFB9B9C0) else Color(0xFF6E6E76),
-                                                topLeft = androidx.compose.ui.geometry.Offset(x, y),
-                                                size = androidx.compose.ui.geometry.Size(cell, cell),
-                                            )
-                                            y += cell
-                                        }
-                                        x += cell
-                                    }
-                                }
-                            }
-                            // solid swatches
-                            listOf(
-                                "#FFFFFF" to "White",
-                                "#000000" to "Black",
-                                "#7DD3FC" to "Ice Blue",
-                                "#0EA5E9" to "Sky",
-                                "#F43F5E" to "Rose",
-                                "#22C55E" to "Green",
-                                "#F59E0B" to "Amber",
-                                "#8B5CF6" to "Violet",
-                            ).forEach { (hex, name) ->
-                                BgSwatch(
-                                    selected = bgKind.value == "color" && bgColor.value == hex,
-                                    onClick = { selectColor(hex) },
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .size(30.dp)
-                                            .background(androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(hex)), RoundedCornerShape(15.dp)),
-                                    )
-                                }
-                            }
-                            // gradient swatches
-                            listOf(
-                                listOf(Color(0xFF7DD3FC), Color(0xFF0EA5E9)),
-                                listOf(Color(0xFF6A11CB), Color(0xFF2575FC)),
-                                listOf(Color(0xFFF7971E), Color(0xFFFFD200)),
-                                listOf(Color(0xFF11998E), Color(0xFF38EF7D)),
-                                listOf(Color(0xFFEE0979), Color(0xFFFF6A00)),
-                                listOf(Color(0xFF396AFC), Color(0xFF2948FF)),
-                            ).forEachIndexed { gi, colors ->
-                                BgSwatch(
-                                    selected = bgKind.value == "gradient" && bgGradient.intValue == gi,
-                                    onClick = {
-                                        bgKind.value = "gradient"
-                                        bgGradient.intValue = gi
-                                    },
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .size(30.dp)
-                                            .background(
-                                                Brush.linearGradient(colors),
-                                                RoundedCornerShape(15.dp),
-                                            ),
-                                    )
-                                }
-                            }
-                            // photo background
-                            BgSwatch(
-                                selected = bgKind.value == "photo",
-                                onClick = {
-                                    bgKind.value = "photo"
-                                    if (photoBitmap.value == null) {
-                                        photoPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    PicxelIcons.Resize,
-                                    contentDescription = "Photo background",
-                                    tint = PicxelColors.TextPrimary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-
-                        // custom color picker (hue + saturation) for solid fills
-                        if (bgKind.value == "color") {
-                            Spacer(Modifier.height(8.dp))
-                            Text("Custom color", color = PicxelColors.TextSecondary, fontSize = 11.sp)
-                            Slider(
-                                value = customHue.value,
-                                onValueChange = {
-                                    customHue.value = it
-                                    bgColor.value = hslToHex(it, customSat.value)
-                                },
-                                valueRange = 0f..360f,
-                                colors = androidx.compose.material3.SliderDefaults.colors(
-                                    thumbColor = PicxelColors.Accent,
-                                    activeTrackColor = PicxelColors.Accent,
-                                    inactiveTrackColor = PicxelColors.Divider,
-                                ),
-                            )
-                            Slider(
-                                value = customSat.value,
-                                onValueChange = {
-                                    customSat.value = it
-                                    bgColor.value = hslToHex(customHue.value, it)
-                                },
-                                valueRange = 0.1f..1f,
-                            )
-                        }
-
-                        Spacer(Modifier.height(6.dp))
-
-                        // ratio presets
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("Original", "1:1", "4:5", "16:9", "9:16").forEachIndexed { i, label ->
                                 FilterChip(
                                     selected = ratioIdx.value == i,
@@ -543,27 +387,9 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                                 )
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
-
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = shadow.value, onClick = { shadow.value = !shadow.value }, label = { Text("Drop shadow", fontSize = 11.sp) })
-                            Spacer(Modifier.weight(1f))
-                            ActionButton("Reset") {
-                                bgKind.value = "transparent"
-                                bgColor.value = "#FFFFFF"
-                                bgGradient.intValue = 0
-                                ratioIdx.value = 0
-                                shadow.value = true
-                            }
-                            ActionButton("Apply") {
-                                // the preview IS the composition; Apply persists the choice
-                                scope.launch { composeDisplay() }
-                                savedMsg.value = "Background applied"
-                                status.value = ""
-                            }
-                            ActionButton("Re-run", enabled = !running.value) {
-                                runRemoval()
-                            }
+                        Spacer(Modifier.height(8.dp))
+                        ActionButton("Re-run removal", enabled = !running.value) {
+                            runRemoval()
                         }
                     }
                 }
@@ -590,11 +416,9 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                             exportBusy.value = true
                             scope.launch {
                                 val cut = cutout.value
-                                savedMsg.value = if (cut != null && saveBitmapToGallery(AppContext.get(), cut, "png") != null) {
-                                    "Saved PNG"
-                                } else {
-                                    "Save failed"
-                                }
+                                val ok = cut != null && saveBitmapToGallery(AppContext.get(), cut, "png") != null
+                                if (ok) DraftStore.record(AppContext.get(), cut)
+                                savedMsg.value = if (ok) "Saved PNG" else "Save failed"
                                 exportBusy.value = false
                             }
                         }) { Text("PNG") }
@@ -602,11 +426,9 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
                             exportBusy.value = true
                             scope.launch {
                                 val d = display.value
-                                savedMsg.value = if (d != null && saveBitmapToGallery(AppContext.get(), d, "jpeg") != null) {
-                                    "Saved with background"
-                                } else {
-                                    "Save failed"
-                                }
+                                val ok = d != null && saveBitmapToGallery(AppContext.get(), d, "jpeg") != null
+                                if (ok) DraftStore.record(AppContext.get(), d)
+                                savedMsg.value = if (ok) "Saved with background" else "Save failed"
                                 exportBusy.value = false
                             }
                         }) { Text("With background") }
@@ -618,40 +440,6 @@ fun RemoveBgScreen(uri: String, onBack: () -> Unit) {
             },
         )
     }
-}
-
-/** Circular background swatch with an ice-blue ring when selected. */
-@Composable
-private fun BgSwatch(
-    selected: Boolean,
-    onClick: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(42.dp)
-            .clickable { onClick() }
-            .then(
-                if (selected) {
-                    Modifier
-                        .border(2.dp, PicxelColors.Accent, RoundedCornerShape(21.dp))
-                        .background(PicxelColors.PanelRaised, RoundedCornerShape(21.dp))
-                } else {
-                    Modifier
-                        .border(1.dp, PicxelColors.Divider, RoundedCornerShape(21.dp))
-                        .background(PicxelColors.PanelRaised, RoundedCornerShape(21.dp))
-                },
-            ),
-    ) {
-        content()
-    }
-}
-
-/** Hue/saturation slider pair -> #RRGGBB hex (L fixed at 0.62). */
-private fun hslToHex(hue: Float, sat: Float): String {
-    val c = android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, 0.62f))
-    return "#%06X".format(c and 0xFFFFFF)
 }
 
 /** Cover-fit and center-crop the composed image to an export aspect preset (0 = original). */
