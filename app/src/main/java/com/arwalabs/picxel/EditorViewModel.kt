@@ -31,6 +31,7 @@ import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 // ---------------------------------------------------------------------------
 // Edit operations. All coordinates are normalized 0..1 against the bitmap
@@ -533,6 +534,134 @@ class EditorViewModel : ViewModel() {
     fun putAsset(bmp: Bitmap): Int {
         assets.add(bmp)
         return assets.size - 1
+    }
+
+    // ------------------------------------------------------- AI Auto (Adjust)
+
+    /**
+     * Analyze the working proxy (luminance histogram, dynamic range, white
+     * balance, saturation) and return balanced Adjust parameters as a JSON
+     * object, pre-scaled by the given Strength (0..100). Uses the Rust
+     * engine when available and a pure-Kotlin histogram fallback otherwise.
+     */
+    suspend fun analyzeAutoAdjust(strength: Int): JSONObject? = withContext(Dispatchers.Default) {
+        val p = proxy.value ?: return@withContext null
+        if (p.isRecycled || p.width <= 0 || p.height <= 0) return@withContext null
+        val raw: String? = if (PicxelRustBridge.isNativeAvailable) {
+            runCatching {
+                PicxelRustBridge.autoAdjustParams(p.toRgbaBytes(), p.width, p.height)
+            }.getOrNull()?.takeIf { it.trim().startsWith("{") }
+        } else null
+        val json = raw ?: analyzeAutoFallback(p).toString()
+        scaleAutoStrength(json, strength)
+    }
+
+    /** Multiply every suggestion by strength/100 (never exceeds ±100). */
+    private fun scaleAutoStrength(rawJson: String, strength: Int): JSONObject {
+        val raw = runCatching { JSONObject(rawJson) }.getOrDefault(JSONObject())
+        val s = (strength.coerceIn(0, 100)) / 100.0
+        val out = JSONObject()
+        val keys = listOf(
+            "exposure", "brightness", "contrast", "clarity", "structure", "vibrance",
+            "saturation", "temperature", "tint", "highlights", "shadows", "whites", "blacks",
+        )
+        keys.forEach { k ->
+            val v = raw.optDouble(k, 0.0)
+            if (k != "brightness") {
+                val scaled = (v * s).coerceIn(-100.0, 100.0)
+                if (kotlin.math.abs(scaled) >= 0.5) out.put(k, kotlin.math.round(scaled))
+            }
+        }
+        return out
+    }
+
+    /**
+     * Pure-Kotlin histogram analyzer (used when libpicxel_core.so is not
+     * loaded). Mirrors the Rust calibration: conservative, balanced values.
+     */
+    private fun analyzeAutoFallback(bmp: Bitmap): JSONObject {
+        val step = max(1, max(bmp.width, bmp.height) / 320)
+        val w = bmp.width / step
+        val h = bmp.height / step
+        val out = JSONObject()
+        if (w <= 0 || h <= 0) return out
+        val px = IntArray(w * h)
+        try {
+            val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
+            scaled.getPixels(px, 0, w, 0, 0, w, h)
+            if (scaled !== bmp) scaled.recycle()
+        } catch (_: Throwable) {
+            return out
+        }
+        val hist = IntArray(256)
+        var sumL2 = 0.0
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        var sumSat = 0.0
+        val n = (w * h).toDouble()
+        for (c in px) {
+            val r = (c shr 16 and 0xFF).toDouble()
+            val g = (c shr 8 and 0xFF).toDouble()
+            val b = (c and 0xFF).toDouble()
+            val l = 0.299 * r + 0.587 * g + 0.114 * b
+            hist[l.toInt().coerceIn(0, 255)]++
+            sumL2 += l * l
+            sumR += r; sumG += g; sumB += b
+            val mx = max(r, max(g, b)); val mn = min(r, min(g, b))
+            sumSat += (mx - mn) / 255.0
+        }
+        val meanWl = (0.299 * sumR + 0.587 * sumG + 0.114 * sumB) / n
+        val std = max(0.0, sqrt(sumL2 / n - meanWl * meanWl))
+        fun pct(q: Double): Int {
+            val target = n * q
+            var acc = 0.0
+            for (v in 0..255) {
+                acc += hist[v]
+                if (acc >= target) return v
+            }
+            return 255
+        }
+        val p1 = pct(0.01).toFloat(); val p5 = pct(0.05).toFloat()
+        val p50 = pct(0.50).toFloat(); val p95 = pct(0.95).toFloat()
+        val p99 = pct(0.99).toFloat()
+        val meanR = sumR / n; val meanG = sumG / n; val meanB = sumB / n
+        val meanSat = sumSat / n
+        fun clamp100(v: Double) = v.coerceIn(-100.0, 100.0)
+        out.put(
+            "exposure",
+            clamp100(((110.0 - p50) * 0.22)).let { kotlin.math.round(it) },
+        )
+        out.put(
+            "shadows",
+            clamp100(if (p5 < 8.0) ((10.0 - p5) * 2.2).coerceIn(10.0, 30.0).toDouble()
+            else if (p5 > 40.0) -((p5 - 40.0) * 0.5).coerceIn(0.0, 12.0).toDouble() else 0.0),
+        )
+        out.put(
+            "highlights",
+            clamp100(if (p95 > 240.0) -((p95 - 240.0) * 1.6).coerceIn(6.0, 26.0).toDouble()
+            else if (p95 < 150.0) ((150.0 - p95) * 0.30).coerceIn(0.0, 14.0).toDouble() else 0.0),
+        )
+        out.put("whites", if (p99 > 252.0) -8.0 else if (p99 < 210.0) 10.0 else 0.0)
+        out.put("blacks", if (p1 < 3.0) 12.0 else if (p1 > 60.0) -10.0 else 0.0)
+        out.put("contrast", clamp100((46.0 - std) * 0.55).let { kotlin.math.round(it) })
+        val flat = std < 34.0
+        out.put("clarity", if (flat) 10.0 else 5.0)
+        out.put("structure", if (flat) 6.0 else 3.0)
+        out.put(
+            "vibrance",
+            clamp100(
+                when {
+                    meanSat < 0.16 -> ((0.16 - meanSat) * 130.0).coerceIn(6.0, 24.0)
+                    meanSat > 0.45 -> -((meanSat - 0.45) * 55.0).coerceIn(0.0, 10.0)
+                    else -> 4.0
+                },
+            ),
+        )
+        out.put("saturation", if (meanSat > 0.52) -6.0 else 0.0)
+        out.put("temperature", clamp100((meanB - meanR) * 0.22).let { kotlin.math.round(it) })
+        out.put("tint", clamp100((meanG - (meanR + meanB) * 0.5) * 0.20).let { kotlin.math.round(it) })
+        return out
     }
 
     // ------------------------------------------------------- apply engine

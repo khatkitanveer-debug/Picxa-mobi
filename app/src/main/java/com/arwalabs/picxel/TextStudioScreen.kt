@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -825,7 +824,7 @@ fun TextStudioScreen(vm: EditorViewModel, onClose: () -> Unit) {
                     }
                 }, enabled = vm.proxy.value != null && !saving.value) {
                     if (saving.value) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = PicxelColors.Accent)
+                        OrbitalLoader(size = 18.dp)
                     } else {
                         Icon(Icons.Filled.Check, contentDescription = "Done", tint = PicxelColors.Ok)
                     }
@@ -868,7 +867,7 @@ fun TextStudioScreen(vm: EditorViewModel, onClose: () -> Unit) {
                     },
                 )
                 if (vm.busy.value) {
-                    CircularProgressIndicator(color = PicxelColors.Accent, modifier = Modifier.size(32.dp))
+                    OrbitalLoader(size = 40.dp)
                 }
             }
 

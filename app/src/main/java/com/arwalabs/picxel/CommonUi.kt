@@ -9,12 +9,14 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -29,10 +31,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
@@ -75,8 +82,9 @@ fun ShimmerBox(modifier: Modifier = Modifier, cornerRadius: Int = 14) {
 fun StatusPill(text: String, modifier: Modifier = Modifier) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = Color(0x2638BDF8),
-        border = androidx.compose.foundation.BorderStroke(1.dp, PicxelColors.Accent.copy(alpha = 0.45f)),
+        color = Color(0xCC1C1C1E),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x2A38BDF8)),
+        shadowElevation = 6.dp,
         modifier = modifier,
     ) {
         Row(
@@ -96,6 +104,119 @@ fun StatusPill(text: String, modifier: Modifier = Modifier) {
                 fontWeight = FontWeight.Medium,
             )
         }
+    }
+}
+
+/**
+ * Premium Ice Blue orbital loader: a morphing sweep arc rotating around a
+ * faint track ring with a softly pulsing glow core. Replaces the plain
+ * CircularProgressIndicator across AI Enhance / Remove BG / AI Auto / the
+ * online Effects sync.
+ */
+@Composable
+fun OrbitalLoader(modifier: Modifier = Modifier, size: Dp = 44.dp) {
+    val transition = rememberInfiniteTransition(label = "orbital")
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(1700, easing = LinearEasing)),
+        label = "orbitalRotation",
+    )
+    val sweep by transition.animateFloat(
+        initialValue = 26f,
+        targetValue = 168f,
+        animationSpec = infiniteRepeatable(
+            tween(950, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "orbitalSweep",
+    )
+    val glow by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "orbitalGlow",
+    )
+    Canvas(modifier.size(size)) {
+        val stroke = this.size.minDimension * 0.085f
+        val r = this.size.minDimension / 2f - stroke
+        drawCircle(
+            color = PicxelColors.PanelRaised,
+            radius = r,
+            style = Stroke(width = stroke),
+        )
+        rotate(degrees = rotation) {
+            drawArc(
+                color = PicxelColors.Accent.copy(alpha = 0.30f),
+                startAngle = 0f,
+                sweepAngle = sweep * 0.62f,
+                useCenter = false,
+                style = Stroke(width = stroke * 1.7f, cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = PicxelColors.Accent,
+                startAngle = sweep,
+                sweepAngle = (168f - sweep).coerceAtLeast(18f),
+                useCenter = false,
+                style = Stroke(width = stroke * 1.7f, cap = StrokeCap.Round),
+            )
+        }
+        drawCircle(
+            color = PicxelColors.AccentSoft.copy(alpha = glow * 0.9f),
+            radius = stroke * 1.1f,
+        )
+    }
+}
+
+/**
+ * Shimmering Ice Blue scanline sweeping vertically over the image canvas
+ * while an AI job (Remove BG / AI Enhance) is running.
+ */
+@Composable
+fun ScanlineOverlay(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "scanline")
+    val y by transition.animateFloat(
+        initialValue = -0.18f,
+        targetValue = 1.18f,
+        animationSpec = infiniteRepeatable(tween(2100, easing = LinearEasing)),
+        label = "scanlineY",
+    )
+    Canvas(modifier.fillMaxSize()) {
+        val h = size.height
+        val cy = y * h
+        val band = (h * 0.16f).coerceAtLeast(90f)
+        val top = ((cy - band / 2f) / h).coerceIn(0f, 1f)
+        val bottom = ((cy + band / 2f) / h).coerceIn(0f, 1f)
+        if (bottom > top) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.5f to Color(0x2438BDF8),
+                    1f to Color.Transparent,
+                    startY = top * h,
+                    endY = bottom * h,
+                ),
+                topLeft = Offset(0f, top * h),
+                size = androidx.compose.ui.geometry.Size(size.width, (bottom - top) * h),
+            )
+        }
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color(0x0038BDF8),
+                0.5f to Color(0x9938BDF8),
+                1f to Color(0x0038BDF8),
+                startY = (cy - 2f).coerceAtLeast(0f),
+                endY = (cy + 2f).coerceAtMost(h),
+            ),
+            topLeft = Offset(0f, (cy - 2f).coerceAtLeast(0f)),
+            size = androidx.compose.ui.geometry.Size(
+                size.width,
+                ((cy + 2f).coerceAtMost(h) - (cy - 2f).coerceAtLeast(0f)).coerceAtLeast(1f),
+            ),
+        )
     }
 }
 

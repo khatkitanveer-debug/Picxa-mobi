@@ -54,9 +54,10 @@ import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -66,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -90,6 +92,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
@@ -178,8 +181,48 @@ class MaskPainter {
 // Panel entry
 // ---------------------------------------------------------------------------
 
+/**
+ * Register this panel's Picsart-style top-bar chrome (title, Apply / Cancel /
+ * Reset). Lambdas are captured through rememberUpdatedState so registrations
+ * always invoke the latest closure; the 250ms re-assert wins the race against
+ * the host's chrome clear on tool switches. Panels own `hasPending` — they
+ * flip it in their callbacks / composition as edits appear.
+ */
 @Composable
-fun ToolsPanel(vm: EditorViewModel, activeTool: MutableState<String?>, bridge: ToolBridge) {
+private fun RegisterToolChrome(
+    title: String,
+    showReset: Boolean = false,
+    closesOnApply: Boolean = true,
+    apply: (() -> Unit)?,
+    cancel: (() -> Unit)?,
+    reset: (() -> Unit)? = null,
+) {
+    val chrome = LocalToolChrome.current
+    val curApply by androidx.compose.runtime.rememberUpdatedState(apply)
+    val curCancel by androidx.compose.runtime.rememberUpdatedState(cancel)
+    val curReset by androidx.compose.runtime.rememberUpdatedState(reset)
+    DisposableEffect(title) {
+        chrome.title = title
+        chrome.showReset = showReset
+        chrome.closesOnApply = closesOnApply
+        chrome.onApply = { curApply?.invoke() }
+        chrome.onCancel = { curCancel?.invoke() }
+        chrome.onReset = { curReset?.invoke() }
+        onDispose { }
+    }
+    LaunchedEffect(title, showReset, closesOnApply) {
+        kotlinx.coroutines.delay(250)
+        chrome.title = title
+        chrome.showReset = showReset
+        chrome.closesOnApply = closesOnApply
+        chrome.onApply = { curApply?.invoke() }
+        chrome.onCancel = { curCancel?.invoke() }
+        chrome.onReset = { curReset?.invoke() }
+    }
+}
+
+@Composable
+fun ToolsPanel(vm: EditorViewModel, activeTool: MutableState<String?>, bridge: ToolBridge, chrome: ToolChromeState) {
     val tool = activeTool.value ?: return
     Surface(
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
@@ -194,30 +237,6 @@ fun ToolsPanel(vm: EditorViewModel, activeTool: MutableState<String?>, bridge: T
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    TOOLS.firstOrNull { it.id == tool }?.name ?: tool,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = PicxelColors.TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.weight(1f))
-                Surface(
-                    onClick = { activeTool.value = null },
-                    shape = RoundedCornerShape(10.dp),
-                    color = PicxelColors.PanelRaised,
-                    border = BorderStroke(1.dp, PicxelColors.Divider),
-                ) {
-                    Text(
-                        "Back",
-                        color = PicxelColors.TextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
             when (tool) {
                 "crop" -> CropToolPanel(vm, bridge)
                 "freecrop" -> FreeCropToolPanel(vm, bridge)
@@ -503,14 +522,13 @@ private fun FixedFrameCropPanel(
             color = PicxelColors.TextSecondary,
             fontSize = 11.sp,
         )
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionButton("Reset view") { transform.reset() }
-            ActionButton("Apply crop") {
-                val bmp = vm.proxy.value ?: return@ActionButton
-                if (bmp.isRecycled) return@ActionButton
+        RegisterToolChrome(
+            title = "Crop",
+            showReset = true,
+            apply = {
+                val bmp = vm.proxy.value
                 val vp = bridge.canvasSize.value
-                if (vp.width <= 0 || vp.height <= 0) return@ActionButton
+                if (bmp != null && !bmp.isRecycled && vp.width > 0 && vp.height > 0) {
                 val vw = vp.width.toFloat()
                 val vh = vp.height.toFloat()
                 val bw = bmp.width.toFloat()
@@ -531,8 +549,13 @@ private fun FixedFrameCropPanel(
                     ),
                 )
                 transform.reset()
-            }
-        }
+                }
+            },
+            cancel = { transform.reset() },
+            reset = { transform.reset() },
+        )
+        val cropChrome = LocalToolChrome.current
+        cropChrome.hasPending = true
     }
 }
 
@@ -612,17 +635,27 @@ private fun RotateStraightenPanel(vm: EditorViewModel, onBackToCrop: () -> Unit)
             }
             fine.value = snapped
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionButton("Reset", enabled = abs(fine.value) > 0.2f) {
+        RegisterToolChrome(
+            title = "Rotate",
+            showReset = true,
+            apply = {
+                if (abs(fine.value) >= 0.2f) {
+                    vm.commit(EditOp.RotateFine(fine.value))
+                    fine.value = 0f
+                    vm.setPreviewOp(null)
+                }
+            },
+            cancel = {
                 fine.value = 0f
                 vm.setPreviewOp(null)
-            }
-            ActionButton("Apply straighten", enabled = abs(fine.value) > 0.2f) {
-                vm.commit(EditOp.RotateFine(fine.value))
+            },
+            reset = {
                 fine.value = 0f
                 vm.setPreviewOp(null)
-            }
-        }
+            },
+        )
+        val rotateChrome = LocalToolChrome.current
+        rotateChrome.hasPending = abs(fine.value) > 0.2f
     }
 }
 
@@ -668,10 +701,22 @@ private fun PerspectiveToolPanel(vm: EditorViewModel, bridge: ToolBridge, onBack
             FilterChip(selected = false, onClick = { }, label = { Text("Perspective", fontSize = 11.sp) })
         }
         Text("Drag the four corners onto the quad that should become a straight rectangle.", color = PicxelColors.TextSecondary, fontSize = 11.sp)
-        Spacer(Modifier.height(6.dp))
-        ActionButton("Apply perspective fix") {
-            vm.commit(EditOp.Perspective(corners.value))
-        }
+        RegisterToolChrome(
+            title = "Perspective",
+            apply = {
+                val changed = corners.value != listOf(
+                    listOf(0.08f, 0.08f), listOf(0.92f, 0.08f),
+                    listOf(0.92f, 0.92f), listOf(0.08f, 0.92f),
+                )
+                if (changed) vm.commit(EditOp.Perspective(corners.value))
+            },
+            cancel = { },
+        )
+        val perspChrome = LocalToolChrome.current
+        perspChrome.hasPending = corners.value != listOf(
+            listOf(0.08f, 0.08f), listOf(0.92f, 0.08f),
+            listOf(0.92f, 0.92f), listOf(0.08f, 0.92f),
+        )
     }
 }
 
@@ -705,11 +750,18 @@ private fun FreeCropToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
 
     Column {
         Text("Drag to draw a shape around the area you want to keep.", color = PicxelColors.TextSecondary, fontSize = 11.sp)
-        Spacer(Modifier.height(6.dp))
-        ActionButton("Apply free crop", enabled = lasso.value.size >= 3) {
-            vm.commit(EditOp.FreeCrop(lasso.value))
-            lasso.value = emptyList()
-        }
+        RegisterToolChrome(
+            title = "Free Crop",
+            apply = {
+                if (lasso.value.size >= 3) {
+                    vm.commit(EditOp.FreeCrop(lasso.value))
+                    lasso.value = emptyList()
+                }
+            },
+            cancel = { lasso.value = emptyList() },
+        )
+        val freeChrome = LocalToolChrome.current
+        freeChrome.hasPending = lasso.value.size >= 3
     }
 }
 
@@ -725,17 +777,21 @@ private fun ShapeCropToolPanel(vm: EditorViewModel) {
         ChipRow(listOf("circle", "square", "rounded", "triangle", "heart", "star"), shape.value, onSelect = { shape.value = it })
         ChipRow(colors, colors[colorIdx.value], onSelect = { colorIdx.value = colors.indexOf(it) }, label = { "Border $it" })
         SliderRow("Border width", border.value, 0f..0.06f, valueText = "%.0fpx".format(border.value * 600)) { border.value = it }
-        ActionButton("Apply shape crop") {
-            val c = android.graphics.Color.parseColor(colors[colorIdx.value])
-            val json = JSONObject()
-                .put("cx", 0.5).put("cy", 0.5)
-                .put("rx", 0.45).put("ry", 0.45)
-                .put("rotation", 0.0)
-                .put("border", border.value.toDouble())
-                .put("border_color", JSONArray().put(c shr 16 and 0xFF).put(c shr 8 and 0xFF).put(c and 0xFF))
-                .toString()
-            vm.commit(EditOp.ShapeCrop(shape.value, json))
-        }
+        RegisterToolChrome(
+            title = "Shape Crop",
+            apply = {
+                val c = android.graphics.Color.parseColor(colors[colorIdx.value])
+                val json = JSONObject()
+                    .put("cx", 0.5).put("cy", 0.5)
+                    .put("rx", 0.45).put("ry", 0.45)
+                    .put("rotation", 0.0)
+                    .put("border", border.value.toDouble())
+                    .put("border_color", JSONArray().put(c shr 16 and 0xFF).put(c shr 8 and 0xFF).put(c and 0xFF))
+                    .toString()
+                vm.commit(EditOp.ShapeCrop(shape.value, json))
+            },
+            cancel = { },
+        )
     }
 }
 
@@ -786,41 +842,56 @@ private fun MaskEffectToolPanel(vm: EditorViewModel, bridge: ToolBridge, kind: M
         }
         SliderRow("Brush size", brush.value, 0.01f..0.2f) { brush.value = it }
 
+        val maskChrome = LocalToolChrome.current
         when (kind) {
             MaskToolKind.DISPERSION -> {
                 SliderRow("Direction", angle.value, -180f..180f, valueText = "%.0f°".format(angle.value)) { angle.value = it }
                 SliderRow("Scatter distance", strength.value, 0.05f..1f) { strength.value = it }
                 SliderRow("Particle density", density.value, 0.1f..1f) { density.value = it }
-                ActionButton("Apply dispersion", enabled = !working.value) {
-                    val mask = painter.copyMask() ?: return@ActionButton
-                    working.value = true
-                    val idx = vm.putAsset(mask)
-                    val json = JSONObject()
-                        .put("angle", angle.value.toDouble())
-                        .put("distance", strength.value.toDouble())
-                        .put("density", density.value.toDouble())
-                        .put("fade", 0.85)
-                        .put("seed", (System.currentTimeMillis() and 0xFFFF).toInt())
-                        .toString()
-                    vm.commit(EditOp.Dispersion(idx, json))
-                    working.value = false
-                }
+                RegisterToolChrome(
+                    title = "Dispersion",
+                    apply = {
+                        val mask = painter.copyMask()
+                        if (mask != null) {
+                            working.value = true
+                            val idx = vm.putAsset(mask)
+                            val json = JSONObject()
+                                .put("angle", angle.value.toDouble())
+                                .put("distance", strength.value.toDouble())
+                                .put("density", density.value.toDouble())
+                                .put("fade", 0.85)
+                                .put("seed", (System.currentTimeMillis() and 0xFFFF).toInt())
+                                .toString()
+                            vm.commit(EditOp.Dispersion(idx, json))
+                            working.value = false
+                        }
+                    },
+                    cancel = { painter.clear() },
+                    reset = { painter.clear() },
+                )
             }
             MaskToolKind.MOTION -> {
                 SliderRow("Direction", angle.value, -180f..180f, valueText = "%.0f°".format(angle.value)) { angle.value = it }
                 SliderRow("Trail length", strength.value, 0.1f..1.5f) { strength.value = it }
-                ActionButton("Apply motion trail", enabled = !working.value) {
-                    val mask = painter.copyMask() ?: return@ActionButton
-                    working.value = true
-                    val idx = vm.putAsset(mask)
-                    val json = JSONObject()
-                        .put("angle", angle.value.toDouble())
-                        .put("steps", 10)
-                        .put("strength", strength.value.toDouble())
-                        .toString()
-                    vm.commit(EditOp.MotionTrail(idx, json))
-                    working.value = false
-                }
+                RegisterToolChrome(
+                    title = "Motion",
+                    apply = {
+                        val mask = painter.copyMask()
+                        if (mask != null) {
+                            working.value = true
+                            val idx = vm.putAsset(mask)
+                            val json = JSONObject()
+                                .put("angle", angle.value.toDouble())
+                                .put("steps", 10)
+                                .put("strength", strength.value.toDouble())
+                                .toString()
+                            vm.commit(EditOp.MotionTrail(idx, json))
+                            working.value = false
+                        }
+                    },
+                    cancel = { painter.clear() },
+                    reset = { painter.clear() },
+                )
             }
             MaskToolKind.SELECTION -> {
                 Text("Paint a region, then choose an action:", color = PicxelColors.TextSecondary, fontSize = 11.sp)
@@ -839,22 +910,35 @@ private fun MaskEffectToolPanel(vm: EditorViewModel, bridge: ToolBridge, kind: M
                         working.value = false
                     }
                 }
+                RegisterToolChrome(
+                    title = "Selection",
+                    apply = null,
+                    cancel = { painter.clear() },
+                )
             }
             MaskToolKind.AI_REPLACE -> {
                 Text(
-                    "Paint over the object to remove, then tap Replace. Uses the instant on-device Telea inpainting engine — no download needed.",
+                    "Paint over the object to remove, then Apply. Uses the instant on-device Telea inpainting engine — no download needed.",
                     color = PicxelColors.TextSecondary,
                     fontSize = 11.sp,
                 )
-                ActionButton("Replace / Remove object", enabled = !working.value) {
-                    val mask = painter.copyMask() ?: return@ActionButton
-                    working.value = true
-                    val idx = vm.putAsset(mask)
-                    vm.commit(EditOp.AiRemoveObject(idx, useAi = true))
-                    working.value = false
-                }
+                RegisterToolChrome(
+                    title = "AI Replace",
+                    apply = {
+                        val mask = painter.copyMask()
+                        if (mask != null) {
+                            working.value = true
+                            val idx = vm.putAsset(mask)
+                            vm.commit(EditOp.AiRemoveObject(idx, useAi = true))
+                            working.value = false
+                        }
+                    },
+                    cancel = { painter.clear() },
+                    reset = { painter.clear() },
+                )
             }
         }
+        maskChrome.hasPending = painter.mask != null
     }
 }
 
@@ -895,20 +979,29 @@ private fun CloneToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
             fontSize = 11.sp,
         )
         SliderRow("Brush radius", radius.value, 0.02f..0.15f) { radius.value = it }
-        ActionButton("Apply clone", enabled = dabs.value.isNotEmpty()) {
-            val arr = JSONArray()
-            dabs.value.forEach { dab ->
-                arr.put(
-                    JSONObject()
-                        .put("sx", dab[0].toDouble()).put("sy", dab[1].toDouble())
-                        .put("tx", dab[2].toDouble()).put("ty", dab[3].toDouble())
-                        .put("radius", radius.value.toDouble())
-                        .put("hardness", 0.55),
-                )
-            }
-            vm.commit(EditOp.CloneStamp(JSONObject().put("dabs", arr).toString()))
-            dabs.value = emptyList()
-        }
+        RegisterToolChrome(
+            title = "Clone",
+            apply = {
+                if (dabs.value.isNotEmpty()) {
+                val arr = JSONArray()
+                dabs.value.forEach { dab ->
+                    arr.put(
+                        JSONObject()
+                            .put("sx", dab[0].toDouble()).put("sy", dab[1].toDouble())
+                            .put("tx", dab[2].toDouble()).put("ty", dab[3].toDouble())
+                            .put("radius", radius.value.toDouble())
+                            .put("hardness", 0.55),
+                    )
+                }
+                vm.commit(EditOp.CloneStamp(JSONObject().put("dabs", arr).toString()))
+                dabs.value = emptyList()
+                }
+            },
+            cancel = { dabs.value = emptyList() },
+            reset = { dabs.value = emptyList() },
+        )
+        val cloneChrome = LocalToolChrome.current
+        cloneChrome.hasPending = dabs.value.isNotEmpty()
     }
 }
 
@@ -950,21 +1043,30 @@ private fun StretchToolPanel(vm: EditorViewModel, bridge: ToolBridge) {
         ChipRow(listOf("push", "grow", "shrink", "twirl_cw", "twirl_ccw"), mode.value, onSelect = { mode.value = it })
         SliderRow("Strength", strength.value, 0.1f..2f) { strength.value = it }
         SliderRow("Falloff radius", radius.value, 0.05f..0.5f) { radius.value = it }
-        ActionButton("Apply stretch", enabled = strokes.value.isNotEmpty()) {
-            val arr = JSONArray()
-            strokes.value.forEach { s ->
-                arr.put(
-                    JSONObject()
-                        .put("cx", s[0].toDouble()).put("cy", s[1].toDouble())
-                        .put("dx", s[2].toDouble()).put("dy", s[3].toDouble())
-                        .put("radius", radius.value.toDouble())
-                        .put("strength", strength.value.toDouble())
-                        .put("mode", mode.value),
-                )
-            }
-            vm.commit(EditOp.Warp(JSONObject().put("strokes", arr).toString()))
-            strokes.value = emptyList()
-        }
+        RegisterToolChrome(
+            title = "Stretch",
+            apply = {
+                if (strokes.value.isNotEmpty()) {
+                val arr = JSONArray()
+                strokes.value.forEach { s ->
+                    arr.put(
+                        JSONObject()
+                            .put("cx", s[0].toDouble()).put("cy", s[1].toDouble())
+                            .put("dx", s[2].toDouble()).put("dy", s[3].toDouble())
+                            .put("radius", radius.value.toDouble())
+                            .put("strength", strength.value.toDouble())
+                            .put("mode", mode.value),
+                    )
+                }
+                vm.commit(EditOp.Warp(JSONObject().put("strokes", arr).toString()))
+                strokes.value = emptyList()
+                }
+            },
+            cancel = { strokes.value = emptyList() },
+            reset = { strokes.value = emptyList() },
+        )
+        val stretchChrome = LocalToolChrome.current
+        stretchChrome.hasPending = strokes.value.isNotEmpty()
     }
 }
 
@@ -1054,50 +1156,87 @@ private fun CurvesToolPanel(vm: EditorViewModel) {
             }
         }
         Spacer(Modifier.height(6.dp))
-        ActionButton("Apply curves") {
-            val p = pointsByChannel.value
-            fun chans(key: String): String =
-                JSONArray(p[key]!!.map { JSONArray().put(it[0].toDouble()).put(it[1].toDouble()) }).toString()
-            vm.commit(
-                EditOp.Curves(
-                    master = if (channel.value == "master") chans("master") else "[]",
-                    r = if (channel.value == "r") chans("r") else "[]",
-                    g = if (channel.value == "g") chans("g") else "[]",
-                    b = if (channel.value == "b") chans("b") else "[]",
-                ),
-            )
-        }
+        val defaultPts = mapOf(
+            "master" to listOf(listOf(0f, 0f), listOf(255f, 255f)),
+            "r" to listOf(listOf(0f, 0f), listOf(255f, 255f)),
+            "g" to listOf(listOf(0f, 0f), listOf(255f, 255f)),
+            "b" to listOf(listOf(0f, 0f), listOf(255f, 255f)),
+        )
+        RegisterToolChrome(
+            title = "Curves",
+            showReset = true,
+            apply = {
+                val p = pointsByChannel.value
+                fun chans(key: String): String =
+                    JSONArray(p[key]!!.map { JSONArray().put(it[0].toDouble()).put(it[1].toDouble()) }).toString()
+                vm.commit(
+                    EditOp.Curves(
+                        master = if (channel.value == "master") chans("master") else "[]",
+                        r = if (channel.value == "r") chans("r") else "[]",
+                        g = if (channel.value == "g") chans("g") else "[]",
+                        b = if (channel.value == "b") chans("b") else "[]",
+                    ),
+                )
+            },
+            cancel = { pointsByChannel.value = defaultPts },
+            reset = { pointsByChannel.value = defaultPts },
+        )
+        val curvesChrome = LocalToolChrome.current
+        curvesChrome.hasPending = pointsByChannel.value != defaultPts
     }
 }
 
 /**
  * Picsart-style Adjust: ONE Amount slider directly above a horizontal
- * scrollable icon strip (Brightness, Contrast, Clarity, Saturation, Hue,
- * Shadows, Highlights, Exposure, Temperature, Vignette, Reset). Tapping any
- * icon highlights it in Ice Blue and loads its value into the Amount slider
- * with live preview. All touched parameters are applied together.
+ * scrollable icon strip (15 pro parameters) with live preview, plus the
+ * AI Auto button: histogram-based auto correction with an adjustable
+ * Strength (0-100%) that never clips or destroys the photo. Apply / Cancel
+ * live in the top bar via [RegisterToolChrome].
  */
 @Composable
 private fun AdjustToolPanel(vm: EditorViewModel) {
     data class AdjustParam(val key: String, val label: String, val icon: ImageVector)
 
     val params = listOf(
+        AdjustParam("exposure", "Exposure", PicxelIcons.AdjustExposure),
         AdjustParam("brightness", "Brightness", PicxelIcons.AdjustBrightness),
         AdjustParam("contrast", "Contrast", PicxelIcons.AdjustContrast),
-        AdjustParam("clarity", "Clarity", PicxelIcons.AdjustClarity),
-        AdjustParam("saturation", "Saturation", PicxelIcons.AdjustSaturation),
-        AdjustParam("tint", "Hue", PicxelIcons.AdjustHue),
-        AdjustParam("shadows", "Shadows", PicxelIcons.AdjustShadows),
         AdjustParam("highlights", "Highlights", PicxelIcons.AdjustHighlights),
-        AdjustParam("exposure", "Exposure", PicxelIcons.AdjustExposure),
-        AdjustParam("temperature", "Temperature", PicxelIcons.AdjustTemperature),
+        AdjustParam("shadows", "Shadows", PicxelIcons.AdjustShadows),
+        AdjustParam("whites", "Whites", PicxelIcons.AdjustWhites),
+        AdjustParam("blacks", "Blacks", PicxelIcons.AdjustBlacks),
+        AdjustParam("clarity", "Clarity", PicxelIcons.AdjustClarity),
+        AdjustParam("structure", "Structure", PicxelIcons.AdjustStructure),
+        AdjustParam("vibrance", "Vibrance", PicxelIcons.AdjustVibrance),
+        AdjustParam("saturation", "Saturation", PicxelIcons.AdjustSaturation),
+        AdjustParam("temperature", "Warmth", PicxelIcons.AdjustTemperature),
+        AdjustParam("tint", "Tint", PicxelIcons.AdjustHue),
         AdjustParam("vignette", "Vignette", PicxelIcons.AdjustVignette),
+        AdjustParam("grain", "Grain", PicxelIcons.AdjustGrain),
     )
     val values = remember { mutableStateOf(params.associate { it.key to 0f }) }
     val selected = remember { mutableStateOf(params.first().key) }
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val chrome = LocalToolChrome.current
+    // AI Auto state: raw suggestions and the Strength (0-100) applied to them
+    val autoRaw = remember { mutableStateOf<JSONObject?>(null) }
+    val autoStrength = remember { mutableIntStateOf(65) }
+    val analyzing = remember { mutableStateOf(false) }
 
     val amount = values.value[selected.value] ?: 0f
+    val anyChange = values.value.values.any { abs(it) > 0.5f }
+
+    fun applyAuto(strength: Int) {
+        val raw = autoRaw.value ?: return
+        val s = strength.coerceIn(0, 100) / 100.0
+        val next = params.associate { it.key to 0f }.toMutableMap()
+        raw.keys().forEach { k ->
+            val v = raw.optDouble(k, 0.0) * s
+            if (k in next.keys && abs(v) >= 0.5) next[k] = v.toFloat()
+        }
+        values.value = next
+    }
 
     // Live debounced preview as the user drags the Amount slider.
     LaunchedEffect(values.value) {
@@ -1115,8 +1254,116 @@ private fun AdjustToolPanel(vm: EditorViewModel) {
     DisposableEffect(Unit) {
         onDispose { vm.setPreviewOp(null) }
     }
+    RegisterToolChrome(
+        title = "Adjust",
+        showReset = true,
+        apply = {
+            val json = JSONObject()
+            values.value.forEach { (k, v) -> if (abs(v) > 0.5f) json.put(k, v.toDouble()) }
+            if (json.length() > 0) vm.commit(EditOp.Adjust(json.toString()))
+            values.value = params.associate { it.key to 0f }
+            autoRaw.value = null
+            vm.setPreviewOp(null)
+        },
+        cancel = {
+            values.value = params.associate { it.key to 0f }
+            autoRaw.value = null
+            vm.setPreviewOp(null)
+        },
+        reset = {
+            values.value = params.associate { it.key to 0f }
+            autoRaw.value = null
+            vm.setPreviewOp(null)
+        },
+    )
+    // pending edits flag follows the sliders
+    chrome.hasPending = anyChange
 
     Column {
+        // ---- AI Auto row: one-tap histogram auto correction + Strength ----
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = GlassActiveTint,
+            border = BorderStroke(1.dp, GlassActiveBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (analyzing.value) {
+                    OrbitalLoader(size = 20.dp)
+                } else {
+                    Icon(
+                        PicxelIcons.AiAuto,
+                        contentDescription = null,
+                        tint = PicxelColors.AccentSoft,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Text(
+                    "AI Auto",
+                    color = PicxelColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (autoRaw.value != null) {
+                    Column(Modifier.weight(1.4f)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Strength", color = PicxelColors.TextSecondary, fontSize = 10.sp)
+                            Text("${autoStrength.intValue}%", color = PicxelColors.AccentSoft, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Slider(
+                            value = autoStrength.intValue.toFloat(),
+                            valueRange = 0f..100f,
+                            onValueChange = {
+                                autoStrength.intValue = it.toInt()
+                                applyAuto(autoStrength.intValue)
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = PicxelColors.Accent,
+                                inactiveTrackColor = PicxelColors.Divider,
+                            ),
+                            modifier = Modifier.height(24.dp),
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                Surface(
+                    onClick = {
+                        if (analyzing.value || vm.busy.value) return@Surface
+                        analyzing.value = true
+                        scope.launch {
+                            val raw = vm.analyzeAutoAdjust(100)
+                            analyzing.value = false
+                            if (raw != null && raw.length() > 0) {
+                                autoRaw.value = raw
+                                applyAuto(autoStrength.intValue)
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            } else {
+                                vm.statusText.value = "AI Auto unavailable — try manual sliders"
+                            }
+                        }
+                    },
+                    enabled = !analyzing.value && !vm.busy.value,
+                    shape = RoundedCornerShape(12.dp),
+                    color = PicxelColors.Accent,
+                ) {
+                    Text(
+                        if (autoRaw.value != null) "Re-run" else "Analyze",
+                        color = Color(0xFF0B1220),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+
         // single Amount slider with numeric value on the right
         SliderRow(
             "Amount",
@@ -1178,52 +1425,6 @@ private fun AdjustToolPanel(vm: EditorViewModel) {
                     )
                 }
             }
-            // Reset as the last strip item
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .clickable {
-                        values.value = params.associate { it.key to 0f }
-                        vm.setPreviewOp(null)
-                    }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                Icon(
-                    PicxelIcons.Refresh,
-                    contentDescription = "Reset",
-                    tint = PicxelColors.TextSecondary,
-                    modifier = Modifier.size(24.dp),
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    "Reset",
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                    color = PicxelColors.TextSecondary,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.size(6.dp))
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionButton(
-                "Reset",
-                enabled = values.value.values.any { abs(it) > 0.5f },
-            ) {
-                values.value = params.associate { it.key to 0f }
-                vm.setPreviewOp(null)
-            }
-            ActionButton(
-                "Apply adjustments",
-                enabled = values.value.values.any { abs(it) > 0.5f },
-            ) {
-                val json = JSONObject()
-                values.value.forEach { (k, v) -> if (abs(v) > 0.5f) json.put(k, v.toDouble()) }
-                vm.commit(EditOp.Adjust(json.toString()))
-                values.value = params.associate { it.key to 0f }
-                vm.setPreviewOp(null)
-            }
         }
     }
 }
@@ -1232,10 +1433,14 @@ private fun AdjustToolPanel(vm: EditorViewModel) {
 @Composable
 private fun EnhanceToolPanel(vm: EditorViewModel) {
     val strength = remember { mutableStateOf(80) }
+    RegisterToolChrome(
+        title = "Enhance",
+        apply = { vm.commit(EditOp.Enhance(strength.value)) },
+        cancel = { },
+    )
     Column {
         Text("Auto levels + local contrast + unsharp sharpening.", color = PicxelColors.TextSecondary, fontSize = 11.sp)
         SliderRow("Strength", strength.value.toFloat(), 20f..100f, valueText = "%.0f".format(strength.value)) { strength.value = it.toInt() }
-        ActionButton("Enhance now") { vm.commit(EditOp.Enhance(strength.value)) }
     }
 }
 
@@ -1259,19 +1464,23 @@ private fun TiltShiftToolPanel(vm: EditorViewModel) {
         }
         SliderRow("Feather", feather.value, 0.05f..0.8f) { feather.value = it }
         SliderRow("Blur strength", intensity.value, 0.1f..1f) { intensity.value = it }
-        ActionButton("Apply tilt shift") {
-            val json = JSONObject()
-                .put("mode", mode.value)
-                .put("y1", y1.value.toDouble())
-                .put("y2", y2.value.toDouble())
-                .put("feather", feather.value.toDouble())
-                .put("intensity", intensity.value.toDouble())
-                .put("cx", 0.5).put("cy", 0.5)
-                .put("rx", radius.value.toDouble())
-                .put("ry", radius.value.toDouble() * 0.8)
-                .toString()
-            vm.commit(EditOp.TiltShift(json))
-        }
+        RegisterToolChrome(
+            title = "Tilt Shift",
+            apply = {
+                val json = JSONObject()
+                    .put("mode", mode.value)
+                    .put("y1", y1.value.toDouble())
+                    .put("y2", y2.value.toDouble())
+                    .put("feather", feather.value.toDouble())
+                    .put("intensity", intensity.value.toDouble())
+                    .put("cx", 0.5).put("cy", 0.5)
+                    .put("rx", radius.value.toDouble())
+                    .put("ry", radius.value.toDouble() * 0.8)
+                    .toString()
+                vm.commit(EditOp.TiltShift(json))
+            },
+            cancel = { },
+        )
     }
 }
 
@@ -1309,15 +1518,21 @@ private fun ResizeToolPanel(vm: EditorViewModel) {
                 modifier = Modifier.weight(1f),
             )
         }
-        ActionButton(
-            "Apply resize",
-            enabled = (wText.toIntOrNull() ?: 0) > 15 && (hText.toIntOrNull() ?: 0) > 15,
-        ) {
-            val tw = wText.toIntOrNull() ?: return@ActionButton
-            val th = hText.toIntOrNull() ?: return@ActionButton
-            val b = vm.proxy.value ?: return@ActionButton
-            vm.commit(EditOp.Resize(tw.toFloat() / b.width))
-        }
+        RegisterToolChrome(
+            title = "Resize",
+            apply = {
+                val tw = wText.toIntOrNull()
+                val th = hText.toIntOrNull()
+                val b = vm.proxy.value
+                if (tw != null && th != null && b != null) {
+                    vm.commit(EditOp.Resize(tw.toFloat() / b.width))
+                }
+            },
+            cancel = { },
+        )
+        val resizeChrome = LocalToolChrome.current
+        resizeChrome.hasPending = (wText.toIntOrNull() ?: 0) > 15 && (hText.toIntOrNull() ?: 0) > 15 &&
+            bmp != null && (wText.toIntOrNull() != bmp.width || hText.toIntOrNull() != bmp.height)
     }
 }
 
@@ -1336,9 +1551,17 @@ private fun FlipRotateToolPanel(vm: EditorViewModel) {
             ActionButton("Flip V") { vm.commit(EditOp.Flip(horizontal = false)) }
         }
         SliderRow("Straighten", fine.value, -45f..45f, valueText = "%.1f°".format(fine.value)) { fine.value = it }
-        ActionButton("Apply straighten", enabled = abs(fine.value) > 0.2f) {
-            vm.commit(EditOp.RotateFine(fine.value))
-        }
+        RegisterToolChrome(
+            title = "Flip / Rotate",
+            showReset = true,
+            apply = {
+                if (abs(fine.value) >= 0.2f) vm.commit(EditOp.RotateFine(fine.value))
+            },
+            cancel = { fine.value = 0f },
+            reset = { fine.value = 0f },
+        )
+        val flipChrome = LocalToolChrome.current
+        flipChrome.hasPending = abs(fine.value) > 0.2f
     }
 }
 
@@ -1359,15 +1582,23 @@ private fun AiEnhanceToolPanel(vm: EditorViewModel) {
         Spacer(Modifier.height(10.dp))
         if (vm.aiRunning.value) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatusPill(vm.aiStatus.value.ifEmpty { "Working…" })
+                OrbitalLoader(size = 20.dp)
+                StatusPill(vm.aiStatus.value.ifEmpty { "Enhancing details…" })
                 Spacer(Modifier.weight(1f))
                 ActionButton("Cancel", enabled = true) { vm.cancelAi() }
             }
-        } else {
-            ActionButton("Enhance now (Real-ESRGAN x2)", enabled = !vm.busy.value) {
-                vm.commitAi(EditOp.AiUpscale("upscale")) { status -> vm.aiStatus.value = status }
-            }
         }
+        RegisterToolChrome(
+            title = "AI Enhance",
+            apply = {
+                if (!vm.busy.value) {
+                    vm.commitAi(EditOp.AiUpscale("upscale")) { status -> vm.aiStatus.value = status }
+                }
+            },
+            cancel = { },
+        )
+        val aienhChrome = LocalToolChrome.current
+        aienhChrome.hasPending = false
     }
 }
 
@@ -1382,9 +1613,10 @@ private fun AiExpandToolPanel(vm: EditorViewModel) {
             color = PicxelColors.TextSecondary,
             fontSize = 11.sp,
         )
-        Spacer(Modifier.height(6.dp))
-        ActionButton("Expand canvas") {
-            vm.commit(EditOp.Expand(factor.value, useAi = true))
-        }
+        RegisterToolChrome(
+            title = "AI Expand",
+            apply = { vm.commit(EditOp.Expand(factor.value, useAi = true)) },
+            cancel = { },
+        )
     }
 }

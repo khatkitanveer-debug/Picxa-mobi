@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -69,8 +68,9 @@ import kotlinx.coroutines.withContext
  *  - Inline Intensity, Opacity/Fade, and Blend mode controls
  */
 @Composable
-fun EffectsPanel(vm: EditorViewModel) {
+fun EffectsPanel(vm: EditorViewModel, chrome: ToolChromeState) {
     val scope = rememberCoroutineScope()
+    val effectsChrome = LocalToolChrome.current
     val repo = remember { EffectsRepository(AppContext.get()) }
     var favorites by remember { mutableStateOf(repo.loadFavorites()) }
     var remotePresets by remember { mutableStateOf(repo.loadCachedRemote()) }
@@ -175,6 +175,29 @@ fun EffectsPanel(vm: EditorViewModel) {
     DisposableEffect(Unit) {
         onDispose { vm.setPreviewOp(null) }
     }
+    // Tool chrome: top-bar check applies the selected effect, x discards it.
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(250)
+        effectsChrome.title = "Effects"
+        effectsChrome.showReset = false
+        effectsChrome.closesOnApply = true
+        effectsChrome.onApply = {
+            val active = selectedPreset
+            if (active != null && active.id != "none") {
+                vm.commit(
+                    EditOp.Preset(active.toJsonString(), strength.intValue, fade.intValue, blend.intValue),
+                )
+                vm.setPreviewOp(null)
+                selectedPreset = null
+            }
+        }
+        effectsChrome.onCancel = {
+            selectedPreset = null
+            vm.setPreviewOp(null)
+        }
+    }
+    val currentSelection = selectedPreset
+    effectsChrome.hasPending = currentSelection != null && currentSelection.id != "none"
 
     Surface(
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
@@ -248,11 +271,7 @@ fun EffectsPanel(vm: EditorViewModel) {
                     enabled = !syncing,
                 ) {
                     if (syncing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 1.75.dp,
-                            color = PicxelColors.AccentSoft,
-                        )
+                        OrbitalLoader(size = 16.dp)
                     } else {
                         Icon(
                             PicxelIcons.Refresh,
@@ -347,52 +366,6 @@ fun EffectsPanel(vm: EditorViewModel) {
                 }
             }
 
-            // Apply / Discard row (Intensity already shown above the strip)
-            if (active != null && active.id != "none") {
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Surface(
-                        onClick = {
-                            selectedPreset = null
-                            vm.setPreviewOp(null)
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = PicxelColors.PanelRaised,
-                        border = BorderStroke(1.dp, PicxelColors.Divider),
-                    ) {
-                        Text(
-                            "Discard",
-                            fontSize = 12.sp,
-                            color = PicxelColors.TextSecondary,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Surface(
-                        onClick = {
-                            vm.commit(
-                                EditOp.Preset(active.toJsonString(), strength.intValue, fade.intValue, blend.intValue),
-                            )
-                            vm.setPreviewOp(null)
-                            selectedPreset = null
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = PicxelColors.Accent,
-                    ) {
-                        Text(
-                            "Apply",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF0B1220),
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-            }
         }
     }
 }

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,7 +53,6 @@ import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -451,6 +451,38 @@ class ToolBridge {
     }
 }
 
+/**
+ * Picsart-style tool chrome contract: every active tool panel registers its
+ * title, pending-changes state and Apply / Cancel / Reset actions here, and
+ * the top bar renders the matching edit mode (x | title + Reset | Ice Blue
+ * check). Panels re-register on enter and clear on dispose.
+ */
+class ToolChromeState {
+    var title by mutableStateOf("")
+    var hasPending by mutableStateOf(false)
+    var showReset by mutableStateOf(false)
+    /** Whether Apply should also close the tool (Remove BG stays open). */
+    var closesOnApply by mutableStateOf(true)
+    var onApply by mutableStateOf<(() -> Unit)?>(null)
+    var onCancel by mutableStateOf<(() -> Unit)?>(null)
+    var onReset by mutableStateOf<(() -> Unit)?>(null)
+
+    fun clear() {
+        title = ""
+        hasPending = false
+        showReset = false
+        closesOnApply = true
+        onApply = null
+        onCancel = null
+        onReset = null
+    }
+}
+
+/** Tool panels read the active chrome through this local (same package). */
+val LocalToolChrome = androidx.compose.runtime.staticCompositionLocalOf<ToolChromeState> {
+    ToolChromeState()
+}
+
 // ---------------------------------------------------------------------------
 // iOS-style glass chrome: translucent surfaces, hairline borders, circular
 // top-bar buttons and the floating icon+label bottom bar.
@@ -580,7 +612,10 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
 
     val currentTab = remember { mutableStateOf("tools") }
     val activeTool = remember { mutableStateOf<String?>(null) }
-    val showToolsPopover = remember { mutableStateOf(true) }
+    // Clean idle editor mode: the photo opens centered on the matte canvas
+    // with only the collapsed bottom navigation visible — no sheet, popover
+    // or panel until the user explicitly taps a tool.
+    val showToolsPopover = remember { mutableStateOf(false) }
     val showAiSheet = remember { mutableStateOf(false) }
     val showExportDialog = remember { mutableStateOf(false) }
     val showTextStudio = remember { mutableStateOf(false) }
@@ -615,9 +650,38 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
         ActivityResultContracts.PickVisualMedia(),
     ) { picked -> picked?.let { vm.load(it) } }
 
-    // --------------------------- accidental-exit protection (UP11)
-    // `x` button and Android Back never close the editor while unsaved edits
-    // exist; they raise the Discard / Save / Cancel dialog instead.
+    // ------------------------- tool chrome (edit-mode top bar) -------------------------
+    val chrome = remember { ToolChromeState() }
+    /** Edit mode = a tool/function is actively open (tool panel, Effects, Remove BG). */
+    val editMode = activeTool.value != null ||
+        currentTab.value == "effects" ||
+        currentTab.value == "removebg"
+    /** Pending navigation captured behind the unsaved-changes dialog. */
+    val pendingAction = remember { mutableStateOf<(() -> Unit)?>(null) }
+    val showPendingDialog = remember { mutableStateOf(false) }
+
+    fun exitTool() {
+        activeTool.value = null
+        showToolsPopover.value = false
+        if (currentTab.value != "tools") currentTab.value = "tools"
+    }
+
+    /** x in edit mode: discard-or-prompt, never silently lose edits. */
+    fun cancelTool() {
+        if (chrome.hasPending && chrome.onCancel != null) {
+            pendingAction.value = {
+                chrome.onCancel?.invoke()
+                chrome.hasPending = false
+                exitTool()
+            }
+            showPendingDialog.value = true
+        } else {
+            chrome.onCancel?.invoke()
+            chrome.hasPending = false
+            exitTool()
+        }
+    }
+
     fun requestExit() {
         if (vm.hasUnsavedEdits() && !exportBusy.value) {
             showDiscardDialog.value = true
@@ -626,7 +690,25 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
             onBack()
         }
     }
-    BackHandler { requestExit() }
+
+    /** Bottom nav / Back in edit mode: confirm unapplied tool changes first. */
+    fun guarded(action: () -> Unit) {
+        if (editMode && chrome.hasPending && chrome.onApply != null) {
+            pendingAction.value = action
+            showPendingDialog.value = true
+        } else {
+            action()
+        }
+    }
+
+    BackHandler {
+        when {
+            showPendingDialog.value -> showPendingDialog.value = false
+            showDiscardDialog.value -> showDiscardDialog.value = false
+            editMode -> cancelTool()
+            else -> requestExit()
+        }
+    }
 
     fun saveAndClose() {
         showDiscardDialog.value = false
@@ -642,57 +724,124 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
     }
 
     // clear gestures whenever the tab or tool changes
-    LaunchedEffect(currentTab.value, activeTool.value) { bridge.clear() }
+    LaunchedEffect(currentTab.value, activeTool.value) {
+        bridge.clear()
+        if (activeTool.value == null) chrome.clear()
+    }
 
     Box(Modifier.fillMaxSize().background(PicxelColors.Background)) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalToolChrome provides chrome) {
         Column(Modifier.fillMaxSize()) {
-            // ------------------------------- minimalist icon-only top bar
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .background(PicxelColors.Background)
-                    .statusBarsPadding()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // ------------------------ dual-mode top bar (56dp, hairline divider)
+            // Idle mode: Close | Undo / Redo / Quick Save | Next.
+            // Edit mode (a tool/function is open): x | title + Reset | Ice Blue check.
+            Surface(
+                color = PicxelColors.Background,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                GlassIconButton(
-                    icon = PicxelIcons.Close,
-                    contentDescription = "Close",
-                    onClick = { requestExit() },
-                )
-                Spacer(Modifier.weight(1f))
-                GlassIconButton(
-                    icon = PicxelIcons.Undo,
-                    contentDescription = "Undo",
-                    onClick = { vm.undo() },
-                    enabled = vm.canUndo.value,
-                )
-                GlassIconButton(
-                    icon = PicxelIcons.Redo,
-                    contentDescription = "Redo",
-                    onClick = { vm.redo() },
-                    enabled = vm.canRedo.value,
-                )
-                GlassIconButton(
-                    icon = PicxelIcons.Download,
-                    contentDescription = "Quick Save",
-                    enabled = vm.preview.value != null && !vm.busy.value,
-                    onClick = {
-                        vm.statusText.value = "Saving..."
-                        scope.launch {
-                            val u = vm.export(AppContext.get(), exportFormat.value, exportScale.value)
-                            if (u != null) DraftStore.record(AppContext.get(), vm.preview.value)
-                            vm.statusText.value = if (u != null) "Saved to Pictures/Picxel" else "Save failed"
+                Column {
+                    if (editMode) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .statusBarsPadding()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            GlassIconButton(
+                                icon = PicxelIcons.Close,
+                                contentDescription = "Cancel",
+                                onClick = { cancelTool() },
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                chrome.title.ifEmpty { "Edit" },
+                                color = PicxelColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                            if (chrome.showReset && chrome.onReset != null) {
+                                Spacer(Modifier.width(2.dp))
+                                GlassIconButton(
+                                    icon = PicxelIcons.Refresh,
+                                    contentDescription = "Reset",
+                                    onClick = { chrome.onReset?.invoke() },
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            GlassIconButton(
+                                icon = PicxelIcons.Check,
+                                contentDescription = "Apply",
+                                enabled = chrome.onApply != null && !vm.busy.value,
+                                tint = PicxelColors.Accent,
+                                onClick = {
+                                    val apply = chrome.onApply
+                                    val closes = chrome.closesOnApply
+                                    apply?.invoke()
+                                    chrome.hasPending = false
+                                    if (closes) exitTool()
+                                },
+                            )
                         }
-                    },
-                )
-                Spacer(Modifier.weight(1f))
-                GlassIconButton(
-                    icon = PicxelIcons.ArrowNext,
-                    contentDescription = "Next / Export",
-                    onClick = { showExportDialog.value = true },
-                    enabled = vm.preview.value != null,
-                )
+                    } else {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .statusBarsPadding()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            GlassIconButton(
+                                icon = PicxelIcons.Close,
+                                contentDescription = "Close",
+                                onClick = { requestExit() },
+                            )
+                            Spacer(Modifier.weight(1f))
+                            GlassIconButton(
+                                icon = PicxelIcons.Undo,
+                                contentDescription = "Undo",
+                                onClick = { vm.undo() },
+                                enabled = vm.canUndo.value,
+                            )
+                            GlassIconButton(
+                                icon = PicxelIcons.Redo,
+                                contentDescription = "Redo",
+                                onClick = { vm.redo() },
+                                enabled = vm.canRedo.value,
+                            )
+                            GlassIconButton(
+                                icon = PicxelIcons.Download,
+                                contentDescription = "Quick Save",
+                                enabled = vm.preview.value != null && !vm.busy.value,
+                                onClick = {
+                                    vm.statusText.value = "Saving..."
+                                    scope.launch {
+                                        val u = vm.export(AppContext.get(), exportFormat.value, exportScale.value)
+                                        if (u != null) DraftStore.record(AppContext.get(), vm.preview.value)
+                                        vm.statusText.value = if (u != null) "Saved to Pictures/Picxel" else "Save failed"
+                                    }
+                                },
+                            )
+                            Spacer(Modifier.weight(1f))
+                            GlassIconButton(
+                                icon = PicxelIcons.ArrowNext,
+                                contentDescription = "Next / Export",
+                                onClick = { showExportDialog.value = true },
+                                enabled = vm.preview.value != null,
+                            )
+                        }
+                    }
+                    // hairline divider under the top bar (#27272A at low alpha)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(0.75.dp)
+                            .background(Color(0x3D27272A)),
+                    )
+                }
             }
 
             // ------------------------------------------------ canvas
@@ -716,33 +865,28 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                 )
                 if (vm.busy.value) {
                     Box(Modifier.fillMaxSize().zIndex(4f), contentAlignment = Alignment.Center) {
-                        if (vm.aiRunning.value) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                        // shimmering scanline over the photo while an AI job runs
+                        if (vm.aiRunning.value) ScanlineOverlay(Modifier.zIndex(1f))
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            OrbitalLoader(size = 54.dp)
+                            StatusPill(vm.aiStatus.value.ifEmpty { "Working…" })
+                            Surface(
+                                onClick = { vm.cancelAi() },
+                                shape = RoundedCornerShape(20.dp),
+                                color = Color(0xCC1C1C1E),
+                                border = BorderStroke(1.dp, GlassBorderColor),
                             ) {
-                                ShimmerBox(
-                                    Modifier.size(width = 220.dp, height = 140.dp),
-                                    cornerRadius = 16,
+                                Text(
+                                    "Cancel",
+                                    color = PicxelColors.TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                                 )
-                                StatusPill(vm.aiStatus.value.ifEmpty { "Working…" })
-                                Surface(
-                                    onClick = { vm.cancelAi() },
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = PicxelColors.PanelRaised,
-                                    border = BorderStroke(1.dp, PicxelColors.Divider),
-                                ) {
-                                    Text(
-                                        "Cancel",
-                                        color = PicxelColors.TextSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                                    )
-                                }
                             }
-                        } else {
-                            CircularProgressIndicator(color = PicxelColors.Accent)
                         }
                     }
                 }
@@ -912,9 +1056,9 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                         label = "editorPanel",
                     ) { tab ->
                         when (tab) {
-                            "tools" -> if (activeTool.value != null) ToolsPanel(vm, activeTool, bridge)
-                            "effects" -> EffectsPanel(vm)
-                            "removebg" -> QuickRemoveBgPanel(vm)
+                            "tools" -> if (activeTool.value != null) ToolsPanel(vm, activeTool, bridge, chrome)
+                            "effects" -> EffectsPanel(vm, chrome)
+                            "removebg" -> QuickRemoveBgPanel(vm, chrome)
                             "text" -> {
                                 Surface(
                                     shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
@@ -961,24 +1105,35 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (tab.id == "tools" && currentTab.value == "tools") {
-                                    if (activeTool.value != null) {
-                                        activeTool.value = null
-                                        showToolsPopover.value = true
+                                val popoverToggle = tab.id == currentTab.value &&
+                                    tab.id == "tools" && activeTool.value == null
+                                if (popoverToggle) {
+                                    showToolsPopover.value = !showToolsPopover.value
+                                } else guarded {
+                                    if (tab.id == "tools") {
+                                        if (currentTab.value == "tools" && activeTool.value != null) {
+                                            // leaving the open tool back to idle
+                                            chrome.onCancel?.invoke()
+                                            chrome.hasPending = false
+                                            activeTool.value = null
+                                            showToolsPopover.value = false
+                                        } else {
+                                            currentTab.value = "tools"
+                                            activeTool.value = null
+                                            showToolsPopover.value = false
+                                        }
                                     } else {
-                                        showToolsPopover.value = !showToolsPopover.value
+                                        currentTab.value = tab.id
+                                        activeTool.value = null
+                                        if (tab.id == "text") showTextStudio.value = true
                                     }
-                                } else {
-                                    currentTab.value = tab.id
-                                    activeTool.value = null
-                                    if (tab.id == "tools") showToolsPopover.value = true
-                                    if (tab.id == "text") showTextStudio.value = true
                                 }
                             },
                         )
                     }
                 }
             }
+        }
         }
 
         // ------------------------------------------------- Text Studio overlay
@@ -1214,11 +1369,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (shareBusy.value) {
-                                    CircularProgressIndicator(
-                                        Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = PicxelColors.AccentSoft,
-                                    )
+                                    OrbitalLoader(size = 16.dp)
                                 } else {
                                     Icon(
                                         PicxelIcons.ArrowNext,
@@ -1274,6 +1425,62 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
             },
         )
     }
+
+    // --------------- Apply changes? (unapplied tool changes on switch)
+    if (showPendingDialog.value) {
+        AlertDialog(
+            onDismissRequest = {
+                showPendingDialog.value = false
+                pendingAction.value = null
+            },
+            title = { Text("Apply changes?", color = PicxelColors.TextPrimary) },
+            text = {
+                Text(
+                    "You have unsaved edits in ${chrome.title.ifEmpty { "this tool" }}.",
+                    color = PicxelColors.TextSecondary,
+                    fontSize = 13.sp,
+                )
+            },
+            containerColor = PicxelColors.Panel,
+            shape = RoundedCornerShape(18.dp),
+            confirmButton = {
+                TextButton(onClick = {
+                    showPendingDialog.value = false
+                    val act = pendingAction.value
+                    pendingAction.value = null
+                    // Save: apply the tool changes, then proceed
+                    chrome.onApply?.invoke()
+                    chrome.hasPending = false
+                    if (chrome.closesOnApply) exitTool()
+                    act?.invoke()
+                }, enabled = chrome.onApply != null && !vm.busy.value) {
+                    Text("Save", color = PicxelColors.Accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        showPendingDialog.value = false
+                        val act = pendingAction.value
+                        pendingAction.value = null
+                        // Discard: revert tool changes, then proceed
+                        chrome.onCancel?.invoke()
+                        chrome.hasPending = false
+                        exitTool()
+                        act?.invoke()
+                    }) {
+                        Text("Discard", color = PicxelColors.Danger, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(onClick = {
+                        showPendingDialog.value = false
+                        pendingAction.value = null
+                    }) {
+                        Text("Cancel", color = PicxelColors.TextSecondary)
+                    }
+                }
+            },
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1290,7 +1497,7 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
  * [EditOp.SetBackground] so undo and export stay lossless.
  */
 @Composable
-fun QuickRemoveBgPanel(vm: EditorViewModel) {
+fun QuickRemoveBgPanel(vm: EditorViewModel, chrome: ToolChromeState) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -1299,9 +1506,9 @@ fun QuickRemoveBgPanel(vm: EditorViewModel) {
     ) {
         if (vm.aiRunning.value) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = PicxelColors.Accent)
+                OrbitalLoader(size = 18.dp)
                 Text(
-                    vm.aiStatus.value.ifEmpty { "Working…" },
+                    vm.aiStatus.value.ifEmpty { "Removing background…" },
                     color = PicxelColors.TextSecondary,
                     fontSize = 11.sp,
                 )
@@ -1336,6 +1543,30 @@ fun QuickRemoveBgPanel(vm: EditorViewModel) {
             DisposableEffect(Unit) {
                 onDispose { vm.setPreviewOp(null) }
             }
+            // Tool chrome: the top-bar check applies the pending background,
+            // x discards it; Remove BG stays open after applying.
+            LaunchedEffect(Unit) {
+                chrome.title = "Remove BG"
+                chrome.closesOnApply = false
+                chrome.showReset = true
+                chrome.onApply = {
+                    vm.commit(EditOp.SetBackground(spec.value.toJson()))
+                    spec.value = BackgroundSpec()
+                    vm.statusText.value = "Background applied"
+                }
+                chrome.onCancel = {
+                    spec.value = BackgroundSpec()
+                    vm.setPreviewOp(null)
+                }
+                chrome.onReset = {
+                    spec.value = BackgroundSpec()
+                    vm.setPreviewOp(null)
+                }
+                kotlinx.coroutines.delay(300)
+                chrome.title = "Remove BG"
+                chrome.closesOnApply = false
+            }
+            chrome.hasPending = spec.value != BackgroundSpec()
             BackgroundReplacerBar(
                 spec = spec.value,
                 onSpecChange = { spec.value = it },
@@ -1355,6 +1586,16 @@ fun QuickRemoveBgPanel(vm: EditorViewModel) {
                 color = PicxelColors.TextSecondary,
                 fontSize = 10.sp,
             )
+        } else {
+            // No cutout yet: chrome is just the tab title; x exits the tab.
+            LaunchedEffect(Unit) {
+                chrome.title = "Remove BG"
+                chrome.hasPending = false
+                chrome.showReset = false
+                chrome.onApply = null
+                chrome.onCancel = null
+                chrome.onReset = null
+            }
         }
     }
 }

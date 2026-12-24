@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -118,7 +117,7 @@ fun GalleryScreen(onEditImage: (Uri) -> Unit, onCollage: () -> Unit, onAiSetting
                     }
                 }) {
                     if (scanning.value) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        OrbitalLoader(size = 20.dp)
                     } else {
                         Icon(Icons.Filled.ContentCopy, contentDescription = "Find duplicates")
                     }
@@ -130,7 +129,7 @@ fun GalleryScreen(onEditImage: (Uri) -> Unit, onCollage: () -> Unit, onAiSetting
 
             if (loading.value) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = PicxelColors.Accent)
+                    OrbitalLoader(size = 44.dp)
                 }
             } else {
                 val display = if (filter.value == "Folders") {

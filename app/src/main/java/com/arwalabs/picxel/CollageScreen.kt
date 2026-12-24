@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -312,7 +311,7 @@ fun CollageScreen(onBack: () -> Unit) {
                     )
                 }
                 if (exportBusy.value) {
-                    CircularProgressIndicator(Modifier.align(Alignment.Center), color = PicxelColors.Accent)
+                    OrbitalLoader(size = 48.dp, modifier = Modifier.align(Alignment.Center))
                 }
             }
 
@@ -395,7 +394,7 @@ fun CollageScreen(onBack: () -> Unit) {
             title = { Text("Save collage") },
             text = {
                 if (exportBusy.value) {
-                    Column { CircularProgressIndicator(); Text("Rendering high resolution…") }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { OrbitalLoader(size = 40.dp); StatusPill("Rendering high resolution…") }
                 } else {
                     Text("Render at high resolution and save to Pictures/Picxel?")
                     savedMsg.value.takeIf { it.isNotEmpty() }?.let { Text(it, color = PicxelColors.Ok) }

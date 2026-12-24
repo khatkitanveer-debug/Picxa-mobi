@@ -35,6 +35,12 @@ pub fn apply_effect(img: &Img, id: &str, strength: f32, fade: f32, blend: u8, an
         "blur_gaussian" => blur_gaussian(img, s, angle),
         "blur_motion" => blur_motion(img, s, angle),
         "blur_radial" => blur_radial(img, s),
+        // studio filmic grades (Pro Grade / AI Match presets)
+        "grade_portra400" | "grade_fuji400h" | "grade_cinestill800t"
+        | "grade_teal_orange" | "grade_rich_mono" | "grade_editorial_soft"
+        | "grade_warm_golden" | "grade_moody_urban" => {
+            crate::filmic::apply_grade(img, id, s)
+        }
         _ => img.clone(),
     };
     if fade > 0.001 {

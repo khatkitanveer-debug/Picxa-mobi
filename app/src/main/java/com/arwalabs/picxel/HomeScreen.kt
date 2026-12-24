@@ -130,34 +130,69 @@ fun HomeScreen(
                 .padding(horizontal = 16.dp),
         ) {
             // ------------------------------- minimalist wordmark header
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.Bottom) {
+            // Sleek monoline mark + tight geometric "Picxel" wordmark with an
+            // Ice Blue spark accent — no bulky clipart. Consistent 56dp bar
+            // height with a hairline divider underneath.
+            Column {
+                Row(
+                    Modifier.fillMaxWidth().height(56.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // monoline logo mark: rounded-square outline + accent dot
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .border(
+                                1.75.dp,
+                                Brush.linearGradient(listOf(PicxelColors.AccentSoft, PicxelColors.Accent)),
+                                RoundedCornerShape(9.dp),
+                            ),
+                    ) {
+                        Box(
+                            Modifier
+                                .size(10.dp)
+                                .background(
+                                    Brush.linearGradient(listOf(PicxelColors.AccentSoft, PicxelColors.Accent)),
+                                    CircleShape,
+                                ),
+                        )
+                    }
+                    Spacer(Modifier.width(9.dp))
                     Text(
                         "Picxel",
-                        fontSize = 24.sp,
+                        fontSize = 25.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = PicxelColors.TextPrimary,
+                        letterSpacing = (-0.4).sp,
                     )
                     Spacer(Modifier.width(3.dp))
                     Box(
                         Modifier
-                            .padding(bottom = 6.dp)
+                            .padding(bottom = 8.dp)
                             .size(7.dp)
-                            .background(PicxelColors.Accent, CircleShape),
+                            .background(
+                                Brush.linearGradient(listOf(PicxelColors.AccentSoft, PicxelColors.Accent)),
+                                CircleShape,
+                            ),
                     )
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            Icons.Filled.Settings,
+                            contentDescription = "Settings",
+                            tint = PicxelColors.TextPrimary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onOpenSettings) {
-                    Icon(
-                        Icons.Filled.Settings,
-                        contentDescription = "Settings",
-                        tint = PicxelColors.TextPrimary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+                // hairline divider under the header (#27272A at low alpha)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(0.75.dp)
+                        .background(Color(0x3D27272A)),
+                )
             }
 
             // ------------------------------- hero action card

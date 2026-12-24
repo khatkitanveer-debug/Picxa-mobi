@@ -112,6 +112,7 @@ data class EffectPreset(
 
 val EFFECT_CATEGORIES = listOf(
     "Favorites",
+    "AI Match",
     "SIMPLE",
     "FX",
     "B&W",
@@ -122,6 +123,17 @@ val EFFECT_CATEGORIES = listOf(
 
 /** 68 handcrafted built-in studio presets spanning every Picsart category. */
 val BUILTIN_EFFECT_PRESETS: List<EffectPreset> = listOf(
+    // ---- AI Match / Pro Grade (8 studio filmic grades, rendered by the
+    //      Rust filmic engine — authentic tone curves, never over-saturated) ----
+    EffectPreset("grade_portra400", "Portra 400", "AI Match", "PRO", baseEffect = "grade_portra400"),
+    EffectPreset("grade_fuji400h", "Fuji 400H", "AI Match", "PRO", baseEffect = "grade_fuji400h"),
+    EffectPreset("grade_cinestill800t", "CineStill 800T", "AI Match", "PRO", baseEffect = "grade_cinestill800t"),
+    EffectPreset("grade_teal_orange", "Teal & Orange", "AI Match", "PRO", baseEffect = "grade_teal_orange"),
+    EffectPreset("grade_rich_mono", "Rich Monochrome", "AI Match", "PRO", baseEffect = "grade_rich_mono"),
+    EffectPreset("grade_editorial_soft", "Editorial Soft", "AI Match", "PRO", baseEffect = "grade_editorial_soft"),
+    EffectPreset("grade_warm_golden", "Warm Golden", "AI Match", "PRO", baseEffect = "grade_warm_golden"),
+    EffectPreset("grade_moody_urban", "Moody Urban", "AI Match", "PRO", baseEffect = "grade_moody_urban"),
+
     // ---- Trending (12) ----
     EffectPreset("none", "Original", "Trending"),
     EffectPreset("tr_cyberglow", "CyberGlow", "Trending", "HOT", contrast = 24f, saturation = 30f, warmth = -18f, tint = 32f, glow = 24f, vignette = 24f, tintColor = "#D946EF", tintAlpha = 0.14f),
@@ -325,15 +337,19 @@ object PresetRenderer {
         val effStrength = (strength.coerceIn(0, 100) / 100f)
 
         // Optional Rust base effect when native core is loaded (for emboss/edges/blur/etc.)
-        var working: Bitmap = if (PicxelRustBridge.isNativeAvailable && preset.baseEffect != "none") {
-            runCatching {
-                val raw = PicxelRustBridge.applyEffect(
-                    src.toRgbaBytes(), w, h, preset.baseEffect, (strength).coerceIn(10, 100), 0, 0, 20f,
-                )
-                PicxelRustBridge.rgbaBytesToBitmap(raw, w, h)
-            }.getOrElse { src.copy(Bitmap.Config.ARGB_8888, true) }
-        } else {
-            src.copy(Bitmap.Config.ARGB_8888, true)
+        var working: Bitmap = when {
+            PicxelRustBridge.isNativeAvailable && preset.baseEffect != "none" -> {
+                runCatching {
+                    val raw = PicxelRustBridge.applyEffect(
+                        src.toRgbaBytes(), w, h, preset.baseEffect, (strength).coerceIn(10, 100), 0, 0, 20f,
+                    )
+                    PicxelRustBridge.rgbaBytesToBitmap(raw, w, h)
+                }.getOrElse { src.copy(Bitmap.Config.ARGB_8888, true) }
+            }
+            !PicxelRustBridge.isNativeAvailable && preset.baseEffect.startsWith("grade_") -> {
+                applyGradeFallback(src, preset.baseEffect, strength)
+            }
+            else -> src.copy(Bitmap.Config.ARGB_8888, true)
         }
 
         // Apply optional fast blur pass purely in Kotlin
@@ -416,8 +432,14 @@ object PresetRenderer {
             applyGrain(out, (preset.grain / 100f) * 28f, preset.id.hashCode())
         }
 
-        // 6. Mix with original according to strength, fade, and blend mode
-        val mix = (effStrength * (1f - fade.coerceIn(0, 100) / 100f)).coerceIn(0f, 1f)
+        // 6. Mix with original according to strength, fade, and blend mode.
+        // Filmic grades already blend by strength inside the engine (Rust or
+        // the Kotlin fallback), so no extra mix-back is applied for them.
+        val mix = if (preset.baseEffect.startsWith("grade_")) {
+            1f
+        } else {
+            (effStrength * (1f - fade.coerceIn(0, 100) / 100f)).coerceIn(0f, 1f)
+        }
         if (mix < 0.999f || blend != 0) {
             val finalBmp = src.copy(Bitmap.Config.ARGB_8888, true)
             val fc = Canvas(finalBmp)
@@ -437,6 +459,124 @@ object PresetRenderer {
         }
         return out
     }
+
+    /**
+     * Pure-Kotlin filmic grade fallback (used when libpicxel_core.so is not
+     * loaded). Mirrors the Rust filmic engine: matte-lifted tone curve with
+     * soft highlight shoulder, per-channel density tilts, split-toning and
+     * luma-attenuated grain, blended by strength for a non-destructive look.
+     */
+    private fun applyGradeFallback(src: Bitmap, id: String, strength: Int): Bitmap {
+        val spec = GRADE_FALLBACKS.firstOrNull { it.first == id }?.second
+            ?: return src.copy(Bitmap.Config.ARGB_8888, false)
+        val s = strength.coerceIn(0, 100) / 100f
+        if (s < 0.001f) return src.copy(Bitmap.Config.ARGB_8888, false)
+        val w = src.width
+        val h = src.height
+        val out = src.copy(Bitmap.Config.ARGB_8888, true)
+        val px = IntArray(w * h)
+        out.getPixels(px, 0, w, 0, 0, w, h)
+        val (contrast, lift, knee, softness, rC, gC, bC, hiTint, shTint, saturation, vibrance, grain) = spec
+        for (i in px.indices) {
+            val p = px[i]
+            val a = p and 0xFF000000.toInt()
+            val oR = (p shr 16 and 0xFF) / 255f
+            val oG = (p shr 8 and 0xFF) / 255f
+            val oB = (p and 0xFF) / 255f
+            val o = floatArrayOf(oR, oG, oB)
+            val c = FloatArray(3)
+            val t3 = arrayOf(rC, gC, bC)
+            for (k in 0..2) {
+                // filmic tone curve: matte lift + gentle S-curve
+                var v = lift * 0.10f + o[k] * (1f - lift * 0.10f)
+                val nn = v - 0.5f
+                val aa = 1.4f * contrast
+                if (contrast > 0.001f) {
+                    v = 0.5f + (tanhApprox(nn * aa) / tanhApprox(aa)) * 0.5f
+                }
+                // soft highlight shoulder
+                if (v > knee) {
+                    val t = (v - knee) / (1f - knee)
+                    val compressed = t / (1f + softness * t)
+                    v = knee + (1f - knee) * compressed * (1f + softness)
+                }
+                // per-channel density tilt by band
+                val wHi = if (v > 0.45f) smooth01((v - 0.45f) / 0.55f) else 0f
+                val wSh = if (v < 0.55f) smooth01((0.55f - v) / 0.55f) else 0f
+                val wMid = (1f - wHi) * (1f - wSh)
+                c[k] = (v * (1f + t3[k][0] * wSh + t3[k][1] * wMid + t3[k][2] * wHi)).coerceIn(0f, 1f)
+            }
+            // split-toning
+            val lum = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]
+            val wh = smooth01(((lum - 0.50f) / 0.50f).coerceIn(0f, 1f))
+            val ws = smooth01(((0.52f - lum) / 0.52f).coerceIn(0f, 1f))
+            for (k in 0..2) c[k] += hiTint[k] * wh + shTint[k] * ws
+            // saturation + vibrance
+            var gray = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]
+            for (k in 0..2) c[k] = (gray + (c[k] - gray) * (1f + saturation * s)).coerceAtLeast(0f)
+            val mx = max(c[0], max(c[1], c[2]))
+            val mn = min(c[0], min(c[1], c[2]))
+            val curSat = (mx - mn).coerceIn(0f, 1f)
+            val skin = if (c[0] > c[1] && c[0] > c[2] && c[0] > 0.28f && curSat < 0.55f) 1f else 0f
+            val vib = 1f + vibrance * s * (1f - curSat) * (1f - 0.6f * skin)
+            gray = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]
+            for (k in 0..2) c[k] = gray + (c[k] - gray) * vib
+            // grain
+            if (grain > 0.001f) {
+                val x = i % w
+                val y = i / w
+                val n = ((x * 374761393 + y * 668265263 + 917 * 2654435761L) ushr 13) % 255
+                val noise = (n - 127) / 127f * 0.08f * grain * s
+                for (k in 0..2) c[k] += noise * (1f - kotlin.math.abs(c[k] - 0.5f) * 1.2f).coerceAtLeast(0.15f)
+            }
+            // non-destructive blend back over the original
+            val r = ((o[0] * (1f - s) + c[0] * s).coerceIn(0f, 1f) * 255f).toInt()
+            val g = ((o[1] * (1f - s) + c[1] * s).coerceIn(0f, 1f) * 255f).toInt()
+            val b = ((o[2] * (1f - s) + c[2] * s).coerceIn(0f, 1f) * 255f).toInt()
+            px[i] = a or (r shl 16) or (g shl 8) or b
+        }
+        out.setPixels(px, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    private fun smooth01(t: Float): Float {
+        val v = t.coerceIn(0f, 1f)
+        return v * v * (3f - 2f * v)
+    }
+
+    private fun tanhApprox(x: Float): Float {
+        // fast tanh via exp2-free rational approximation (max error < 1%)
+        val v = x.coerceIn(-8f, 8f)
+        val v2 = v * v
+        return v * (27f + v2) / (27f + 9f * v2)
+    }
+
+    /** Compact grade specs mirroring the Rust GRADES table (for fallback). */
+    private val GRADE_FALLBACKS: List<Pair<String, GradeParams>> = listOf(
+        "grade_portra400" to GradeParams(0.14f, 0.22f, 0.82f, 1.4f, floatArrayOf(0.030f, 0.020f, 0.040f), floatArrayOf(0.012f, 0.008f, 0.010f), floatArrayOf(-0.020f, -0.012f, -0.030f), floatArrayOf(0.045f, 0.020f, -0.020f), floatArrayOf(0.010f, 0.008f, -0.012f), -0.06f, 0.10f, 0.30f),
+        "grade_fuji400h" to GradeParams(0.09f, 0.30f, 0.78f, 1.8f, floatArrayOf(-0.010f, -0.006f, -0.012f), floatArrayOf(0.018f, 0.010f, 0.014f), floatArrayOf(0.020f, 0.014f, 0.026f), floatArrayOf(0.010f, 0.014f, 0.008f), floatArrayOf(-0.008f, 0.020f, 0.026f), -0.10f, 0.06f, 0.22f),
+        "grade_cinestill800t" to GradeParams(0.20f, 0.12f, 0.72f, 2.0f, floatArrayOf(-0.014f, -0.008f, 0.050f), floatArrayOf(-0.004f, 0.000f, -0.004f), floatArrayOf(0.024f, 0.014f, 0.010f), floatArrayOf(0.055f, 0.018f, -0.010f), floatArrayOf(-0.012f, 0.010f, 0.030f), 0.05f, 0.10f, 0.34f),
+        "grade_teal_orange" to GradeParams(0.24f, 0.10f, 0.76f, 1.6f, floatArrayOf(0.012f, 0.006f, 0.030f), floatArrayOf(0.000f, 0.000f, 0.004f), floatArrayOf(-0.004f, 0.004f, 0.020f), floatArrayOf(0.060f, 0.026f, -0.040f), floatArrayOf(-0.030f, 0.020f, 0.048f), 0.04f, 0.12f, 0.14f),
+        "grade_rich_mono" to GradeParams(0.30f, 0.06f, 0.80f, 1.5f, floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f), -1.0f, 0f, 0.42f),
+        "grade_editorial_soft" to GradeParams(0.05f, 0.34f, 0.74f, 2.2f, floatArrayOf(0.016f, 0.010f, 0.018f), floatArrayOf(0.008f, 0.004f, 0.008f), floatArrayOf(0.006f, 0.004f, 0.010f), floatArrayOf(0.020f, 0.016f, 0.012f), floatArrayOf(0.008f, 0.006f, 0.010f), -0.12f, 0.08f, 0.16f),
+        "grade_warm_golden" to GradeParams(0.15f, 0.16f, 0.80f, 1.5f, floatArrayOf(0.030f, 0.018f, 0.036f), floatArrayOf(0.014f, 0.008f, 0.012f), floatArrayOf(-0.026f, -0.016f, -0.034f), floatArrayOf(0.055f, 0.032f, -0.026f), floatArrayOf(0.016f, 0.008f, -0.018f), 0.06f, 0.10f, 0.18f),
+        "grade_moody_urban" to GradeParams(0.22f, 0.04f, 0.78f, 1.7f, floatArrayOf(-0.016f, -0.010f, -0.020f), floatArrayOf(-0.008f, -0.004f, -0.010f), floatArrayOf(0.014f, 0.008f, 0.020f), floatArrayOf(0.010f, 0.014f, 0.018f), floatArrayOf(-0.020f, 0.006f, 0.034f), -0.24f, 0.05f, 0.26f),
+    )
+
+    private data class GradeParams(
+        val contrast: Float,
+        val lift: Float,
+        val knee: Float,
+        val softness: Float,
+        val r: FloatArray,
+        val g: FloatArray,
+        val b: FloatArray,
+        val hiTint: FloatArray,
+        val shTint: FloatArray,
+        val saturation: Float,
+        val vibrance: Float,
+        val grain: Float,
+    )
 
     /** Pure-Kotlin fallback for AdjustToolPanel JSON when Rust JNI is unavailable. */
     fun applyAdjustJsonFallback(src: Bitmap, json: String): Bitmap {

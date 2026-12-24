@@ -28,6 +28,7 @@ object PicxelRustBridge {
 
     // Tone / color
     external fun applyAdjust(pixels: ByteArray, width: Int, height: Int, json: String): ByteArray
+    external fun autoAdjustParams(pixels: ByteArray, width: Int, height: Int): String
     external fun applyEffect(
         pixels: ByteArray, width: Int, height: Int,
         effectId: String, strength: Int, fade: Int, blend: Int, angle: Float

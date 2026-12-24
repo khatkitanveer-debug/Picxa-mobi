@@ -111,7 +111,7 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_version<'local>
 ) -> JString<'local> {
     let r = catch_unwind(AssertUnwindSafe(|| {
         Ok(format!(
-            "picxel-core {} / engines: filters+adjust+curves+perspective+matting+inpaint+warp+dispersion+collage",
+            "picxel-core {} / engines: filters+adjust+filmic+curves+perspective+matting+inpaint+warp+dispersion+collage+auto",
             env!("CARGO_PKG_VERSION")
         ))
     }))
@@ -148,6 +148,32 @@ pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_applyAdjust<'lo
     let r = catch_unwind(AssertUnwindSafe(|| apply_adjust_inner(&mut env, &pixels, width, height, &json)))
         .unwrap_or_else(|_| Err("panic in applyAdjust".into()));
     bytes_or_empty(&mut env, r)
+}
+
+// ------------------------------------------------------------- AI Auto analysis
+
+fn auto_adjust_params_inner(
+    env: &mut JNIEnv,
+    pixels: &JByteArray,
+    width: jint,
+    height: jint,
+) -> Result<String, String> {
+    let px = read_bytes(env, pixels)?;
+    let img = crate::rgba_to_image(&px, width as u32, height as u32)?;
+    Ok(crate::filmic::analyze_auto_json(&img))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_arwalabs_picxel_PicxelRustBridge_autoAdjustParams<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    pixels: JByteArray<'local>,
+    width: jint,
+    height: jint,
+) -> JString<'local> {
+    let r = catch_unwind(AssertUnwindSafe(|| auto_adjust_params_inner(&mut env, &pixels, width, height)))
+        .unwrap_or_else(|_| Err("panic in autoAdjustParams".into()));
+    string_or_empty(&mut env, r)
 }
 
 // ---------------------------------------------------------- super enhance

@@ -26,7 +26,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -230,7 +229,7 @@ fun ObjectRemoveScreen(uri: String, onBack: () -> Unit) {
                         Modifier.align(Alignment.Center),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        CircularProgressIndicator(color = PicxelColors.Accent)
+                        OrbitalLoader(size = 48.dp)
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "Telea inpainting (instant)",

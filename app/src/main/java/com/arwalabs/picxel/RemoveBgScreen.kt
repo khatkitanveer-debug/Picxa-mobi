@@ -26,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -403,7 +402,7 @@ fun RemoveBgScreen(onBack: () -> Unit) {
             title = { Text("Export cutout") },
             text = {
                 if (exportBusy.value) {
-                    Column { CircularProgressIndicator(); Text("Saving…") }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { OrbitalLoader(size = 30.dp); StatusPill("Saving…") }
                 } else {
                     Text("Save the cutout with transparency as PNG into Pictures/Picxel?")
                     savedMsg.value.takeIf { it.isNotEmpty() }?.let { Text(it, color = PicxelColors.Ok) }

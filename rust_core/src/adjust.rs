@@ -43,6 +43,12 @@ pub struct AdjustParams {
     pub vignette_feather: f32,
     pub vignette_roundness: f32,
     pub dehaze: f32,
+    // ---- filmic color-science extensions ----
+    pub structure: f32,     // wide-band local contrast (mid-frequency detail)
+    pub matte: f32,         // lifted matte blacks 0..100
+    pub split_warmth: f32,  // split-toning: + warm highlights / cool shadows
+    pub rolloff: f32,       // soft highlight shoulder 0..100
+    pub grain: f32,         // subtle film grain 0..100
 }
 
 impl Default for AdjustParams {
@@ -66,6 +72,11 @@ impl Default for AdjustParams {
             vignette_feather: 0.0,
             vignette_roundness: 0.0,
             dehaze: 0.0,
+            structure: 0.0,
+            matte: 0.0,
+            split_warmth: 0.0,
+            rolloff: 0.0,
+            grain: 0.0,
         }
     }
 }
@@ -197,7 +208,7 @@ pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
     let hl = p.highlights / 100.0;
     let sh = p.shadows / 100.0;
 
-    let bright_add = p.brightness / 100.0 * 70.0;
+    let bright_add = p.brightness / 100.0 * 55.0; // calibrated: no hard clip at +100
     let do_brightness = p.brightness.abs() > 0.01;
     let fill = p.fill_light / 100.0 * 55.0;
     let do_fill = p.fill_light.abs() > 0.01;
@@ -229,7 +240,7 @@ pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
         (None, None)
     };
 
-    let sat_f = 1.0 + p.saturation / 100.0;
+    let sat_f = 1.0 + p.saturation / 140.0; // calibrated: +100 stays photo-safe
     let do_sat = (sat_f - 1.0).abs() > 0.005;
     let vib_f = p.vibrance / 100.0;
     let do_vib = vib_f.abs() > 0.01;
@@ -242,6 +253,27 @@ pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
     let (cx, cy) = ((w as f32) / 2.0, (h as f32) / 2.0);
     let norm_at = |dx: f32, dy: f32| (dx.abs().powf(p_norm) + dy.abs().powf(p_norm)).powf(1.0 / p_norm);
     let max_d = norm_at(cx, cy).max(1.0);
+
+    // filmic: structure (wide-band mid-frequency local contrast)
+    let structure = p.structure / 100.0;
+    let do_structure = structure.abs() > 0.01;
+    let ref_structure: Option<Vec<f32>> = if do_structure {
+        let min_dim = w.min(h) as f32;
+        Some(crate::box_blur_f32(&luma_plane(img), w, h, ((min_dim / 28.0).round() as usize).max(3)))
+    } else {
+        None
+    };
+
+    // filmic: matte black lift + soft highlight shoulder + split tone + grain
+    let do_matte = p.matte.abs() > 0.01;
+    let matte_floor = (p.matte / 100.0).clamp(0.0, 1.0) * 0.10 * 255.0;
+    let do_rolloff = p.rolloff.abs() > 0.01;
+    let roll_knee = 0.62f32;
+    let roll_soft = (p.rolloff / 100.0).clamp(0.0, 1.0) * 2.6 + 0.05;
+    let split = p.split_warmth / 100.0;
+    let do_split = split.abs() > 0.01;
+    let grain_amt = (p.grain / 100.0).clamp(0.0, 1.0);
+    let do_grain = grain_amt > 0.01;
 
     // ----- per-pixel pipeline -----
     let (w_u32, h_u32) = (img.width(), img.height());
@@ -308,6 +340,26 @@ pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
                 b = contrast_scurve(b, con).clamp(0.0, 255.0);
             }
 
+            // 5b. filmic soft highlight shoulder (filmic roll-off)
+            if do_rolloff {
+                for v in [&mut r, &mut g, &mut b] {
+                    let n = *v / 255.0;
+                    if n > roll_knee {
+                        let t = (n - roll_knee) / (1.0 - roll_knee);
+                        let compressed = t / (1.0 + roll_soft * t);
+                        let norm = 1.0 / (1.0 + roll_soft);
+                        *v = (roll_knee + (1.0 - roll_knee) * (compressed / norm)) * 255.0;
+                    }
+                }
+            }
+
+            // 5c. matte lifted blacks
+            if do_matte {
+                r = matte_floor + r * (1.0 - matte_floor / 255.0);
+                g = matte_floor + g * (1.0 - matte_floor / 255.0);
+                b = matte_floor + b * (1.0 - matte_floor / 255.0);
+            }
+
             // 6. dehaze: dark-channel recovery / fog addition
             if let Some((ref map, a_light)) = haze {
                 let t = map[y * w + x];
@@ -343,6 +395,18 @@ pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
                 b *= 1.0 + tint * 0.09;
             }
 
+            // 7b. split-toning: warm highlights / cool shadows (+), inverse (-)
+            if do_split {
+                let lum01 = luma(r, g, b) / 255.0;
+                let wh = smoothstep(0.50, 1.0, lum01);
+                let ws = smoothstep(0.52, 0.0, lum01);
+                let hi_push = split * 0.45;
+                let sh_push = -split * 0.35;
+                r += (hi_push * wh + sh_push * ws) * 26.0;
+                b += (-hi_push * wh - sh_push * ws) * 26.0;
+                g += (hi_push * wh + sh_push * ws) * 7.0;
+            }
+
             // 8. clarity: two-band local contrast with dead-zone
             if do_clarity {
                 let lum = orig_lum;
@@ -352,6 +416,17 @@ pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
                 // dead-zone: ignore tiny (noise-level) differences
                 let dz = smoothstep(2.0, 14.0, detail.abs());
                 let k = clarity * 0.85 * dz;
+                r += detail * k;
+                g += detail * k;
+                b += detail * k;
+            }
+
+            // 8b. structure: wide-band mid-frequency detail (no fine noise)
+            if do_structure {
+                let lum = orig_lum;
+                let detail = lum - ref_structure.as_ref().unwrap()[y * w + x];
+                let dz = smoothstep(4.0, 20.0, detail.abs());
+                let k = structure * 0.75 * dz;
                 r += detail * k;
                 g += detail * k;
                 b += detail * k;
@@ -404,6 +479,18 @@ pub fn apply_adjust(img: &mut Img, p: &AdjustParams) {
             row[i] = clamp_u8(r);
             row[i + 1] = clamp_u8(g);
             row[i + 2] = clamp_u8(b);
+            // 11. subtle film grain, luminance-attenuated (after clamping base)
+            if do_grain {
+                let n1 = crate::hash_prng(x as u32, y as u32, 4231) - 0.5;
+                let n2 = crate::hash_prng(y as u32, x as u32, 9137) - 0.5;
+                let noise = (n1 + n2) * 0.5 * 26.0 * grain_amt;
+                let lum01 = luma(row[i] as f32, row[i + 1] as f32, row[i + 2] as f32) / 255.0;
+                let atten = (1.0 - (lum01 - 0.5).abs() * 1.2).max(0.2);
+                let d = noise * atten;
+                row[i] = clamp_u8(row[i] as f32 + d);
+                row[i + 1] = clamp_u8(row[i + 1] as f32 + d);
+                row[i + 2] = clamp_u8(row[i + 2] as f32 + d);
+            }
         }
     });
     *img = Img::from_raw(w_u32, h_u32, raw).expect("pixel buffer size preserved");
@@ -450,6 +537,76 @@ mod tests {
         assert_eq!(p.contrast, 20.0);
         assert_eq!(p.vignette, -30.0);
         assert!(AdjustParams::from_json("bad").is_err());
+    }
+
+    #[test]
+    fn test_filmic_params_parse_and_identity() {
+        let p = AdjustParams::from_json(
+            r#"{"structure": 25, "matte": 40, "split_warmth": 30, "rolloff": 35, "grain": 18}"#,
+        )
+        .unwrap();
+        assert_eq!(p.structure, 25.0);
+        assert_eq!(p.matte, 40.0);
+        assert_eq!(p.split_warmth, 30.0);
+        assert_eq!(p.rolloff, 35.0);
+        assert_eq!(p.grain, 18.0);
+        // all-zero including filmic fields -> identity
+        let buf = vec![99u8; 8 * 8 * 4];
+        let mut img = crate::rgba_to_image(&buf, 8, 8).unwrap();
+        apply_adjust(&mut img, &AdjustParams::from_json("{}").unwrap());
+        assert_eq!(img.get_pixel(2, 2).0[0], 99);
+    }
+
+    #[test]
+    fn test_matte_raises_blacks_and_grain_deterministic() {
+        let buf = vec![4u8; 8 * 8 * 4];
+        let mut img = crate::rgba_to_image(&buf, 8, 8).unwrap();
+        let mut p = AdjustParams::default();
+        p.matte = 60.0;
+        apply_adjust(&mut img, &p);
+        assert!(img.get_pixel(1, 1).0[0] > 4, "matte must lift pure blacks");
+
+        let mut a = crate::rgba_to_image(&vec![120u8; 16 * 16 * 4], 16, 16).unwrap();
+        let mut b = crate::rgba_to_image(&vec![120u8; 16 * 16 * 4], 16, 16).unwrap();
+        let mut gp = AdjustParams::default();
+        gp.grain = 50.0;
+        apply_adjust(&mut a, &gp);
+        apply_adjust(&mut b, &gp);
+        assert_eq!(a.get_pixel(3, 3).0, b.get_pixel(3, 3).0, "grain must be deterministic");
+    }
+
+    #[test]
+    fn test_extreme_sliders_stay_photo_safe() {
+        // 50%..100% ranges must never fully clip the photo to flat black/white
+        let mut buf = vec![0u8; 16 * 16 * 4];
+        for i in 0..256 {
+            let v = (i * 255 / 256) as u8;
+            buf[i * 4] = v;
+            buf[i * 4 + 1] = v;
+            buf[i * 4 + 2] = v;
+            buf[i * 4 + 3] = 255;
+        }
+        let mut img = crate::rgba_to_image(&buf, 16, 16).unwrap();
+        let mut p = AdjustParams::default();
+        p.contrast = 100.0;
+        p.saturation = 100.0;
+        p.vibrance = 100.0;
+        p.exposure = 100.0;
+        p.highlights = 100.0;
+        p.shadows = 100.0;
+        p.structure = 100.0;
+        p.split_warmth = 100.0;
+        p.rolloff = 100.0;
+        apply_adjust(&mut img, &p);
+        // some tonal separation must survive the loudest slider push
+        let mut min_v = 255u8;
+        let mut max_v = 0u8;
+        for i in 0..256 {
+            let v = img.get_pixel((i % 16) as u32, (i / 16) as u32).0[0];
+            min_v = min_v.min(v);
+            max_v = max_v.max(v);
+        }
+        assert!(max_v - min_v > 40, "tone range collapsed: {}..{}", min_v, max_v);
     }
 
     #[test]

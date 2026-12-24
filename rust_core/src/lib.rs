@@ -7,6 +7,7 @@ pub mod collage;
 pub mod curves;
 pub mod dispersion;
 pub mod enhance;
+pub mod filmic;
 pub mod filters;
 pub mod inpaint_telea;
 pub mod jni_bridge;

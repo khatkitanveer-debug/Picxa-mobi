@@ -636,6 +636,76 @@ object PicxelIcons {
         }
     }
 
+    val AdjustWhites: ImageVector by lazy {
+        strokeIcon("AdjustWhites") {
+            // rising sun: horizon with arrow up
+            moveTo(3f, 17f); lineTo(21f, 17f)
+            moveTo(7f, 13f); arcTo(5f, 5f, 0f, true, true, 17f, 13f)
+            moveTo(12f, 10f); lineTo(12f, 4f)
+            moveTo(9.5f, 6.5f); lineTo(12f, 4f); lineTo(14.5f, 6.5f)
+        }
+    }
+
+    val AdjustBlacks: ImageVector by lazy {
+        strokeIcon("AdjustBlacks") {
+            // setting sun: horizon with arrow down
+            moveTo(3f, 17f); lineTo(21f, 17f)
+            moveTo(7f, 13f); arcTo(5f, 5f, 0f, true, true, 17f, 13f)
+            moveTo(12f, 4f); lineTo(12f, 10f)
+            moveTo(9.5f, 7.5f); lineTo(12f, 10f); lineTo(14.5f, 7.5f)
+        }
+    }
+
+    val AdjustVibrance: ImageVector by lazy {
+        strokeIcon("AdjustVibrance") {
+            // droplet with inner highlight — saturation balance
+            moveTo(12f, 3.5f)
+            arcTo(7.5f, 7.5f, 0f, true, true, 12f, 20.5f)
+            arcTo(7.5f, 7.5f, 0f, true, true, 12f, 3.5f)
+            close()
+            moveTo(12f, 8f); arcTo(4f, 4f, 0f, true, false, 12f, 16f)
+        }
+    }
+
+    val AdjustStructure: ImageVector by lazy {
+        strokeIcon("AdjustStructure") {
+            // mid-frequency waves: stacked arcs = wide-band detail
+            moveTo(3f, 16f)
+            quadTo(7.5f, 10f, 12f, 16f)
+            quadTo(16.5f, 22f, 21f, 16f)
+            moveTo(3f, 10f)
+            quadTo(7.5f, 4f, 12f, 10f)
+            quadTo(16.5f, 16f, 21f, 10f)
+        }
+    }
+
+    val AdjustGrain: ImageVector by lazy {
+        strokeIcon("AdjustGrain") {
+            // scattered film-grain dots
+            moveTo(6f, 7f); lineTo(6.01f, 7f)
+            moveTo(12f, 5f); lineTo(12.01f, 5f)
+            moveTo(18f, 8f); lineTo(18.01f, 8f)
+            moveTo(5f, 13f); lineTo(5.01f, 13f)
+            moveTo(11f, 12f); lineTo(11.01f, 12f)
+            moveTo(17f, 14f); lineTo(17.01f, 14f)
+            moveTo(8f, 18f); lineTo(8.01f, 18f)
+            moveTo(14f, 19f); lineTo(14.01f, 19f)
+            moveTo(20f, 17f); lineTo(20.01f, 17f)
+        }
+    }
+
+    val AiAuto: ImageVector by lazy {
+        strokeIcon("AiAuto") {
+            // magic wand with sparkle — one-tap AI Auto
+            moveTo(5f, 19f); lineTo(14f, 10f)
+            moveTo(14f, 10f); lineTo(16.5f, 7.5f)
+            moveTo(17f, 4f); lineTo(17.01f, 4f)
+            moveTo(20.5f, 8f); lineTo(20.51f, 8f)
+            moveTo(19f, 12f); lineTo(19.01f, 12f)
+            moveTo(14.5f, 2.5f); lineTo(15.5f, 4.5f); lineTo(17.5f, 5.5f); lineTo(15.5f, 6.5f); lineTo(14.5f, 8.5f); lineTo(13.5f, 6.5f); lineTo(11.5f, 5.5f); lineTo(13.5f, 4.5f); close()
+        }
+    }
+
     fun forTool(id: String): ImageVector = when (id) {
         "crop" -> Crop
         "freecrop" -> FreeCrop
