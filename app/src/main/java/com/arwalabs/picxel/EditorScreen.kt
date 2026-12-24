@@ -19,7 +19,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitRelease
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -1198,9 +1197,9 @@ fun EditorScreen(vm: EditorViewModel, onBack: () -> Unit) {
                                         }
                                         runCatching {
                                             AppContext.get().startActivity(Intent.createChooser(send, "Share image"))
-                                        }.onFailure { statusText.value = "Could not open the share sheet" }
+                                        }.onFailure { vm.statusText.value = "Could not open the share sheet" }
                                     } else {
-                                        statusText.value = "Share failed"
+                                        vm.statusText.value = "Share failed"
                                     }
                                 }
                             },
